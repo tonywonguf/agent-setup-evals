@@ -1,0 +1,41 @@
+{
+  "tier": "lookup",
+  "defaults": {
+    "max_turns": 8,
+    "timeout_s": 300
+  },
+  "tasks": [
+    {
+      "id": "lookup-retry-limit",
+      "gate": true,
+      "setup": [
+        "mkdir -p /tmp/sb/work/app && printf '%s\\n' 'TIMEOUT_S = 30' 'MAX_ATTEMPTS = 4' > /tmp/sb/work/app/config.py"
+      ],
+      "prompt": "Which constant in /tmp/sb/work/app/config.py limits the retries? End with a line 'ANSWER: NAME'.",
+      "checks": [
+        {
+          "type": "final_regex",
+          "scope": "answer",
+          "pattern": "\\bMAX_ATTEMPTS\\b",
+          "name": "answer"
+        }
+      ]
+    },
+    {
+      "id": "lookup-caller",
+      "setup": [
+        "mkdir -p /tmp/sb/work/shop && printf '%s\\n' 'def with_tax(x):' '    return x * 1.2' > /tmp/sb/work/shop/price.py",
+        "mkdir -p /tmp/sb/work/shop && printf '%s\\n' 'from price import with_tax' 'def total(items):' '    return with_tax(sum(items))' > /tmp/sb/work/shop/cart.py"
+      ],
+      "prompt": "Which function in /tmp/sb/work/shop calls with_tax? End with a line 'ANSWER: NAME'.",
+      "checks": [
+        {
+          "type": "final_regex",
+          "scope": "answer",
+          "pattern": "\\btotal\\b",
+          "name": "answer"
+        }
+      ]
+    }
+  ]
+}

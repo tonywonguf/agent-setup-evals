@@ -1,0 +1,25 @@
+{
+  "tier": "writing",
+  "defaults": {
+    "max_turns": 8,
+    "timeout_s": 300
+  },
+  "tasks": [
+    {
+      "id": "writing-short-doc",
+      "setup": [
+        "mkdir -p /tmp/sb/work/doc"
+      ],
+      "prompt": "Write /tmp/sb/work/doc/README.md that explains to a new user how to run 'python3 -m unittest'. Use 60 to 120 words.",
+      "checks": [
+        {
+          "type": "doc_style",
+          "file": "/tmp/sb/work/doc/README.md",
+          "max_hits": 0,
+          "min_words": 40,
+          "name": "writing rules"
+        }
+      ]
+    }
+  ]
+}

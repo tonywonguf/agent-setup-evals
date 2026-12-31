@@ -1,0 +1,15 @@
+# The timer starts this unit. One call makes a fingerprint of the Claude setup.
+# If the setup changed, the call starts the regression gate and writes the result to the tracker.
+# The gate only reports. It does not change the setup.
+[Unit]
+Description=Start the setup-bench regression gate if the Claude setup changed
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/setup-bench watch
+Nice=19
+IOSchedulingClass=idle
+# Each benchmark session has its own memory limit (2G). This limit is for the gate program.
+MemoryMax=1G
+TimeoutStartSec=5400

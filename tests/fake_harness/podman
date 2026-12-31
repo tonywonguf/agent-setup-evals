@@ -1,0 +1,22 @@
+#!/bin/sh
+# A stand-in for podman (end-to-end tests of the SWE-bench tier). It starts no container.
+# It gets: --remote --url URL exec -w /testbed CONTAINER PROGRAM ARGUMENT...
+# It does not start the program of a command. For the two scripts of setup_bench/swe.py, it
+# writes one line into its log.
+here=$(dirname "$(readlink -f "$0")")
+box=$7
+case "$*" in
+  *"/proc/1/comm"*)
+    echo "stop $box" >> "$here/podman.log"
+    ;;
+  *"git diff --cached"*)
+    # A session of an end-to-end test writes its patch into the file session.patch.
+    echo "patch $box" >> "$here/podman.log"
+    cat "$(cat "$here/$box.testbed")/session.patch" 2>/dev/null
+    exit 0
+    ;;
+  *)
+    echo "PODMAN: $*" | sed 's/SETUP_BENCH_BENV=[0-9a-f]*/MARK/' | tr "\n" " "
+    exit 5
+    ;;
+esac

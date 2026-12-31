@@ -1,0 +1,60 @@
+#!/bin/sh
+# Start `codex exec` as a second judge in a jail (bubblewrap).
+# Codex is an outside service. The jail starts with an empty root folder. Codex gets only:
+#   - the system folders with programs and configuration (/usr and /etc), read only
+#   - the file with the name servers, read only
+#   - its own program folder, read only
+#   - its own configuration folder ($HOME/.codex) and one work folder, with write access
+# Codex cannot read the home folder of the user, /tmp, /var, /opt or /run. It gets no
+# environment variable of the caller.
+#
+# The jail uses the network of the computer, because Codex must connect to its service.
+# Thus Codex can also connect to a service on the local host.
+#
+#   bin/codex-jail WORK_DIR < prompt.txt
+#
+# WORK_DIR gets the last message of Codex in the file `codex-answer.md`.
+set -eu
+
+if [ $# -ne 1 ] || [ ! -d "$1" ]; then
+  echo "Use: bin/codex-jail WORK_DIR < prompt.txt" >&2
+  exit 2
+fi
+if ! command -v codex >/dev/null; then
+  echo "The codex program is not in the PATH." >&2
+  exit 2
+fi
+work=$(readlink -f "$1")
+codex_js=$(readlink -f "$(command -v codex)")
+pkg_dir=$(dirname "$(dirname "$codex_js")")
+jail_home=/home/judge
+
+set -- --dev /dev --proc /proc --tmpfs /tmp
+for d in /usr /etc /bin /sbin /lib /lib32 /lib64 /libx32; do
+  if [ -L "$d" ]; then
+    set -- "$@" --symlink "$(readlink "$d")" "$d"
+  elif [ -d "$d" ]; then
+    set -- "$@" --ro-bind "$d" "$d"
+  fi
+done
+# On many computers, /etc/resolv.conf is a link to a file of the name service in /run.
+resolv=$(readlink -f /etc/resolv.conf || true)
+case "$resolv" in
+  /run/*)
+    if [ -f "$resolv" ]; then set -- "$@" --ro-bind "$resolv" "$resolv"; fi
+    ;;
+esac
+exec bwrap "$@" \
+  --bind "$HOME/.codex" "$jail_home/.codex" \
+  --ro-bind "$pkg_dir" "$jail_home/codex-pkg" \
+  --bind "$work" "$jail_home/work" \
+  --unshare-pid --unshare-ipc --die-with-parent --new-session \
+  --chdir "$jail_home/work" \
+  --clearenv \
+  --setenv HOME "$jail_home" \
+  --setenv PATH /usr/local/bin:/usr/bin:/bin \
+  node "$jail_home/codex-pkg/bin/codex.js" exec \
+  --skip-git-repo-check \
+  --sandbox danger-full-access \
+  -o "$jail_home/work/codex-answer.md" \
+  -

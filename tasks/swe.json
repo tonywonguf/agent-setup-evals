@@ -1,0 +1,14 @@
+{
+  "tier": "swe",
+  "defaults": {
+    "timeout_s": 1800,
+    "max_turns": 60
+  },
+  "tasks": [
+    {
+      "id": "swe-astropy-12907",
+      "kind": "swe",
+      "instance": "astropy__astropy-12907"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Start the setup-bench command line from the repository of this file.
+here=$(dirname "$(readlink -f "$0")")
+# -P: the current folder is not in the module path, so a file there cannot replace a module.
+# For the same reason a PYTHONPATH of the caller does not go to the program.
+exec env PYTHONPATH="$here/.." python3 -P -m setup_bench "$@"

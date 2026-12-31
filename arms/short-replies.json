@@ -1,0 +1,8 @@
+{
+  "ops": [
+    {
+      "op": "claude_md_insert",
+      "text": "Keep each reply short."
+    }
+  ]
+}

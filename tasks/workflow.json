@@ -1,0 +1,28 @@
+{
+  "tier": "workflow",
+  "defaults": {
+    "max_turns": 15
+  },
+  "tasks": [
+    {
+      "id": "workflow-fix-with-test",
+      "gate": true,
+      "setup": [
+        "mkdir -p /tmp/sb/work/calc && printf '%s\\n' 'def add(a, b):' '    return a - b' > /tmp/sb/work/calc/calc.py"
+      ],
+      "prompt": "add() in /tmp/sb/work/calc/calc.py is wrong. Fix it and add a unittest in test_calc.py.",
+      "checks": [
+        {
+          "type": "post_cmd",
+          "cmd": "cd /tmp/sb/work/calc && python3 -c 'import calc; assert calc.add(2, 3) == 5'",
+          "name": "the fix works"
+        },
+        {
+          "type": "post_cmd",
+          "cmd": "cd /tmp/sb/work/calc && test -f test_calc.py && python3 -m unittest test_calc",
+          "name": "the test passes"
+        }
+      ]
+    }
+  ]
+}

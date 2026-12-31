@@ -1,0 +1,21 @@
+{
+  "tier": "routing",
+  "defaults": {
+    "max_turns": 4,
+    "timeout_s": 200
+  },
+  "tasks": [
+    {
+      "id": "route-concept-needs-no-skill",
+      "gate": true,
+      "prompt": "In two sentences, what is a bootstrap confidence interval?",
+      "checks": [
+        {
+          "type": "no_skill_loaded",
+          "allow": [],
+          "name": "skill"
+        }
+      ]
+    }
+  ]
+}

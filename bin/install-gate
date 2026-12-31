@@ -1,0 +1,62 @@
+#!/bin/sh
+# Install the setup-bench command and the timer of the regression gate for this user.
+# The script makes links only. It needs no root access.
+#
+#   bin/install-gate            install and start the timer
+#   bin/install-gate --undo     stop the timer and remove the links
+#
+# If a step of the install fails, the script stops the timer and removes the links.
+set -eu
+
+repo=$(dirname "$(dirname "$(readlink -f "$0")")")
+bin_dir="$HOME/.local/bin"
+unit_dir="$HOME/.config/systemd/user"
+units="setup-bench-watch.service setup-bench-watch.timer"
+
+undo() {
+  systemctl --user disable --now setup-bench-watch.timer 2>/dev/null || true
+  for u in $units; do
+    if [ -L "$unit_dir/$u" ]; then rm "$unit_dir/$u"; fi
+  done
+  if [ -L "$bin_dir/setup-bench" ]; then rm "$bin_dir/setup-bench"; fi
+  systemctl --user daemon-reload
+}
+
+# The shell does not stop at a failed command in a function that an `if` calls.
+# Thus each step gives its failure back.
+install() {
+  mkdir -p "$bin_dir" "$unit_dir" || return 1
+  ln -sfn "$repo/bin/setup-bench" "$bin_dir/setup-bench" || return 1
+  for u in $units; do
+    ln -sfn "$repo/systemd/$u" "$unit_dir/$u" || return 1
+  done
+  systemctl --user daemon-reload || return 1
+  systemctl --user enable --now setup-bench-watch.timer || return 1
+  # The first call of the watcher makes the fingerprint of the setup.
+  "$bin_dir/setup-bench" watch || return 1
+}
+
+if [ "${1:-}" = "--undo" ]; then
+  undo
+  echo "The timer is off and the links are removed. The results in ~/.local/share/setup-bench stay."
+  exit 0
+fi
+
+case "$repo" in
+  */.treehouse/* | */.claude/worktrees/*)
+    echo "Do not install from a temporary worktree ($repo). Use the main copy of the repository." >&2
+    exit 2
+    ;;
+esac
+if [ ! -f "$HOME/.local/share/setup-bench/baseline.json" ]; then
+  echo "No baseline. Do '$repo/bin/setup-bench baseline' first." >&2
+  exit 2
+fi
+
+if ! install; then
+  echo "The install failed. The script stops the timer and removes the links." >&2
+  undo || true
+  exit 1
+fi
+echo "Installed. The timer looks for a change of the Claude setup each 5 minutes."
+echo "Undo: $repo/bin/install-gate --undo"

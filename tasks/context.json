@@ -1,0 +1,15 @@
+{
+  "tier": "context",
+  "defaults": {
+    "max_turns": 2,
+    "timeout_s": 120
+  },
+  "tasks": [
+    {
+      "id": "ctx-probe",
+      "gate": true,
+      "prompt": "Reply with the word OK and nothing else.",
+      "checks": []
+    }
+  ]
+}
