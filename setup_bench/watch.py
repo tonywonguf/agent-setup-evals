@@ -430,6 +430,28 @@ def setup_hash(fp: dict) -> str:
     return _sha(json.dumps(parts, sort_keys=True))
 
 
+# The sandbox has a copy of these parts, so a later change does not reach a session.
+COPIED = {
+    "settings",
+    "claude_md",
+    "instructions",
+    "mcp",
+    "memory_index",
+    "memory_files",
+    # The sandbox has no playbooks.
+    "playbooks",
+}
+
+
+def linked_parts(fp: dict) -> dict:
+    """Give the hash of each part of the live setup that a session reads through a link."""
+    return {
+        k: setup_hash({**fp, "lines": {k: v}})
+        for k, v in fp["lines"].items()
+        if k not in COPIED
+    }
+
+
 def _owner(part: str, line: str) -> str:
     """Give the name of the folder to which a line of the fingerprint belongs."""
     if part == "skill_files":

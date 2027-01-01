@@ -63,6 +63,8 @@ def plan_row(meta: dict, slots: set, stage: str, base: str, arm: str) -> dict:
     bad = []
     if meta.get("stage", "") != stage:
         bad.append(f"the experiment belongs to stage '{meta.get('stage') or 'none'}'")
+    if parts := meta.get("setup_changed"):
+        bad.append(f"the live setup changed during the runs ({', '.join(parts)})")
     models = {inv.get("model") for inv in meta.get("invocations") or []}
     if models != {want["model"]}:
         bad.append(f"model {sorted(str(m) for m in models)}, not {want['model']}")

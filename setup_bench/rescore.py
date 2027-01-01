@@ -10,7 +10,7 @@ import argparse
 import json
 import time
 
-from . import checks, runner, stream, tasks
+from . import checks, paths, runner, stream, tasks
 
 STREAM_TYPES = {
     "final_regex",
@@ -83,7 +83,7 @@ def rescore(exp_name: str, *, write: bool) -> dict:
     Give the runs with a new score, the runs with only new metrics, and the runs to skip.
     """
     exp = runner.exp_dir(exp_name)
-    task_list, _fixtures = tasks.load(list(tasks.ALL_TIERS))
+    task_list, fixtures = tasks.load(list(tasks.ALL_TIERS))
     by_id = {t["id"]: t for t in task_list}
     changed, refreshed, skipped, same = [], [], [], 0
     for f in sorted((exp / "results").glob("*/*/r*.json")):
@@ -153,6 +153,12 @@ def rescore(exp_name: str, *, write: bool) -> dict:
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(record, indent=1) + "\n")
             tmp.rename(f)
+    meta = runner.load_meta(exp)
+    if write and (defs := meta.get("task_defs")):
+        # A task with a skipped run keeps the hash of the checks that gave its scores.
+        for t in set(defs) & set(by_id) - {s.split("/")[0] for s in skipped}:
+            defs[t]["checks"] = tasks.definition(by_id[t], fixtures)["checks"]
+        paths.save_json(exp / "meta.json", meta)
     return {
         "changed": changed,
         "refreshed": refreshed,

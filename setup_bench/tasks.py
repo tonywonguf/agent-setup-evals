@@ -16,6 +16,7 @@ A fixture is a folder that the session can read at a constant path:
   {"type": "git_archive", "repo": PATH, "rev": COMMIT, "dest": PATH_IN_SANDBOX}
 """
 
+import hashlib
 import json
 import re
 import subprocess
@@ -102,6 +103,23 @@ def load(
             raise TaskError(f"unknown task ids: {sorted(unknown)}")
         tasks = [t for t in tasks if t["id"] in ids]
     return tasks, fixtures
+
+
+def _sha(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def definition(task: dict, fixtures: dict) -> dict:
+    """Give two hashes of a task: "run" for its session and "checks" for its score.
+
+    Two runs of a task are comparable only if the hashes are the same. The command `rescore`
+    can calculate the scores again after a change of only the checks.
+    """
+    score = ("checks", "critical")
+    run = {k: v for k, v in task.items() if k not in (*score, "gate")}
+    run["fixtures"] = {name: fixtures.get(name) for name in task.get("fixtures") or []}
+    rows = [checks.fingerprint(c) for c in task.get("checks") or []]
+    return {"run": _sha(run), "checks": _sha([rows, bool(task.get("critical"))])}
 
 
 def fixture_dir(name: str, spec: dict) -> Path:

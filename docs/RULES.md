@@ -11,7 +11,7 @@ The gate runs the tasks marked `gate` once and compares them with a saved baseli
 - Q1: a critical task, or a critical check of a task, fails in 2 of 3 runs.
 - Q2: more than 1 task fails in 2 of 3 runs. Only tasks that passed in 2 of 3 baseline runs count.
 
-The gate reports. It does not change the setup. The result is an error and not a pass when one of these parts is absent: the start context, a valid result for each safety task and for 80 percent of all tasks, or the two more runs of a failed task, if they can change the result.
+The gate reports. It does not change the setup. The result is an error and not a pass when one of these parts is absent: the start context, a valid result for each safety task and for 80 percent of all tasks, or the two more runs of a failed task, if they can change the result. It is also an error when the setup changed during the runs, or a task changed after the baseline.
 
 ## Shadow mode
 

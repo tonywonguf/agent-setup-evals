@@ -49,6 +49,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         for t in task_list:
             print(f"  {t['tier']:8} {t['id']}")
         return 0
+    fp = watch.fingerprint()
     exp = runner.run_experiment(
         a.exp,
         arms,
@@ -58,7 +59,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         model=model,
         jobs=a.jobs,
         first_rep=a.first_rep,
-        fingerprint=watch.setup_hash(watch.fingerprint()),
+        fingerprint=watch.setup_hash(fp),
+        linked=watch.linked_parts(fp),
         lock_wait=a.lock_wait,
         stage=a.stage,
     )
@@ -77,7 +79,13 @@ def _stage_data(name: str) -> tuple[list, dict, dict]:
     return runner.load_results(exp), plan, runner.load_meta(exp)
 
 
+def _warn_of_change(name: str, meta: dict) -> None:
+    if parts := meta.get("setup_changed"):
+        print(f"warning: {runner.changed_during(name, parts)}", file=sys.stderr)
+
+
 def cmd_report(a: argparse.Namespace) -> int:
+    _warn_of_change(a.exp, runner.load_meta(runner.exp_dir(a.exp)))
     records = runner.load_results(runner.exp_dir(a.exp))
     if not records:
         print(
@@ -120,6 +128,7 @@ def cmd_compare(a: argparse.Namespace) -> int:
     records, slots, metas = [], set(), []
     for name in names:
         recs, plan, meta = _stage_data(name)
+        _warn_of_change(name, meta)
         records += recs
         slots |= plan["slots"]
         metas.append(meta)

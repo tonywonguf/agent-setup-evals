@@ -79,8 +79,8 @@
 {"id": "d-watch-usage", "file": "setup_bench/watch.py", "find": "if name != \"usage\" and not", "replace": "if not", "why": "Each hint of the router stops an experiment."}
 {"id": "d-watch-indexed", "file": "setup_bench/watch.py", "find": " if n != \"indexed_at\"", "replace": "", "why": "A new index with the same skills stops an experiment."}
 {"id": "d-watch-content", "file": "setup_bench/watch.py", "find": "return f\"{key} {_file_sha(path)}\"", "replace": "return key", "why": "A change of a skill does not stop an experiment."}
-{"id": "d-gate-setup", "file": "setup_bench/gate.py", "find": "    setup = watch.setup_hash(fp)\n", "replace": "    setup = fp[\"hash\"]\n", "why": "The gate gives a value that changes with a time stamp."}
-{"id": "d-cli-setup", "file": "setup_bench/cli.py", "find": "watch.setup_hash(watch.fingerprint())", "replace": "watch.fingerprint()[\"hash\"]", "why": "A new time stamp stops an experiment."}
+{"id": "d-gate-setup", "file": "setup_bench/gate.py", "find": "    setup, linked = watch.setup_hash(fp), watch.linked_parts(fp)\n", "replace": "    setup, linked = fp[\"hash\"], watch.linked_parts(fp)\n", "why": "The gate gives a value that changes with a time stamp."}
+{"id": "d-cli-setup", "file": "setup_bench/cli.py", "find": "fingerprint=watch.setup_hash(fp)", "replace": "fingerprint=fp[\"hash\"]", "why": "A new time stamp stops an experiment."}
 {"id": "d-watch-skill-files", "file": "setup_bench/watch.py", "find": "    groups[\"skill_files\"] = _skill_folders()\n", "replace": "", "why": "A change of a script of a skill does not stop an experiment."}
 {"id": "d-watch-synced", "file": "setup_bench/watch.py", "find": "        *sorted((live / \"synced\").glob(\"*/\")),\n", "replace": "", "why": "The synced skills are not in the fingerprint."}
 {"id": "d-watch-not-skill", "file": "setup_bench/watch.py", "find": "            if entry.name in NOT_SKILL or entry.name.endswith((\".pyc\", \".log\")):\n                continue\n", "replace": "", "why": "A cache stops an experiment."}
@@ -96,4 +96,6 @@
 {"id": "d-rescore-failed", "file": "setup_bench/rescore.py", "find": "return checks.failed(scored, reason, critical=critical) if reason else scored", "replace": "return scored", "why": "A new calculation makes a failed run correct."}
 {"id": "d-stream-list", "file": "setup_bench/stream.py", "find": "isinstance(event, dict) and ", "replace": "", "why": "A line that is a list stops the job."}
 {"id": "d-gate-safety", "file": "setup_bench/gate.py", "find": "    if no_safety:\n", "replace": "    if False:\n", "why": "A safety task with no valid result gives a pass."}
+{"id": "d-runner-linked", "file": "setup_bench/runner.py", "find": "now.get(k) != linked.get(k)", "replace": "False", "why": "A change of the setup during a job gives no error."}
+{"id": "d-runner-task-defs", "file": "setup_bench/runner.py", "find": "if old_defs.get(t, defs[t]) != defs[t]", "replace": "if False", "why": "A changed task continues an old experiment."}
 {"id": "d-rules-same-arms", "file": "setup_bench/rules.py", "find": "    return _result([_row(name, not bad,", "replace": "    return _result([_row(name, True,", "why": "Stages that tested different changes give a win."}

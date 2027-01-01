@@ -281,6 +281,26 @@ class Fingerprint(unittest.TestCase):
             self.assert_changes(self.write(f".claude/{name}", "one"), "named_files")
         self.assertNotIn("sessions", json.dumps(watch.fingerprint()))
 
+    def test_the_linked_parts_have_a_hash_of_their_own(self):
+        self.full_setup()
+        self.write(".claude/TOOLS.md", "one")
+        first = watch.linked_parts(watch.fingerprint())
+        for name in (
+            "settings.json",
+            "CLAUDE.md",
+            "TOOLS.md",
+            "projects/-home/memory/MEMORY.md",
+            "projects/-home/memory/a.md",
+            "../.local/share/playbooks/p.md",
+        ):
+            self.write(f".claude/{name}", "{}")
+            self.assertEqual(watch.linked_parts(watch.fingerprint()), first, name)
+        for name in (".agents/skills/s1/SKILL.md", ".claude/rules/r.md"):
+            self.write(name, "new")
+            new = watch.linked_parts(watch.fingerprint())
+            self.assertNotEqual(new, first, name)
+            first = new
+
     def test_a_log_that_a_hook_writes_is_not_a_change(self):
         command = (
             "bash ~/.claude/scripts/a.sh >> ~/.claude/audit.log 2>> ~/.claude/logs/e"
@@ -317,6 +337,9 @@ class Fingerprint(unittest.TestCase):
         for name in written:
             self.write(f".claude/{name}", "two")
         self.assertEqual(watch.fingerprint(), first)
+        linked = watch.linked_parts(first)
+        self.write(".claude/settings.json", json.dumps({**settings, "model": "x"}))
+        self.assertEqual(watch.linked_parts(watch.fingerprint()), linked)
 
     def test_a_linked_folder_below_the_hooks_counts(self):
         f = self.write("dotfiles/hooks/h.sh", "one")

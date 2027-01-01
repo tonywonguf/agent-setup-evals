@@ -252,6 +252,10 @@ class Plan(unittest.TestCase):
     def test_the_right_plan(self):
         self.assertTrue(self.plan_row(self.meta(), self.slots())["ok"])
 
+    def test_an_experiment_with_a_change_of_the_setup(self):
+        meta = {**self.meta(), "setup_changed": ["hooks"]}
+        self.assertFalse(self.plan_row(meta, self.slots())["ok"])
+
     def test_an_experiment_of_a_different_stage(self):
         self.assertFalse(self.plan_row(self.meta(stage="1"), self.slots())["ok"])
         self.assertFalse(self.plan_row(self.meta(stage=""), self.slots())["ok"])

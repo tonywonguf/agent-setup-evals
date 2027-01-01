@@ -54,6 +54,9 @@ def make_baseline(exp_name: str, arm: str = "live") -> dict:
         raise tasks.TaskError(
             f"the experiment '{exp_name}' has no valid result for the arm '{arm}'"
         )
+    meta = runner.load_meta(runner.exp_dir(exp_name))
+    if meta.get("setup_changed"):
+        raise tasks.TaskError(runner.changed_during(exp_name, meta["setup_changed"]))
     by_task: dict = {}
     for r in records:
         by_task.setdefault(r["task"], []).append(r)
@@ -87,8 +90,6 @@ def make_baseline(exp_name: str, arm: str = "live") -> dict:
             f"the baseline has no start context: the task '{PROBE}' has no valid result. "
             + again
         )
-    meta_file = runner.exp_dir(exp_name) / "meta.json"
-    meta = json.loads(meta_file.read_text()) if meta_file.is_file() else {}
     last = (meta.get("invocations") or [{}])[-1]
     return {
         "created": round(time.time()),
@@ -98,6 +99,7 @@ def make_baseline(exp_name: str, arm: str = "live") -> dict:
         "claude_version": last.get("claude_version", ""),
         "fingerprint": last.get("fingerprint", ""),
         "repeats": len(reps),
+        "task_defs": meta.get("task_defs") or {},
         "tasks": per_task,
         "summary": {
             k: v for k, v in report.summarize(records)[arm].items() if k != "tasks"
@@ -409,6 +411,7 @@ def _measure(
     fixtures: dict,
     jobs: int,
     setup: str,
+    linked: dict,
     lock_wait: float,
 ) -> dict:
     """Do the runs of the gate. Give the valid records of each task, the first run first."""
@@ -421,6 +424,7 @@ def _measure(
         model=base["model"],
         jobs=jobs,
         fingerprint=setup,
+        linked=linked,
         lock_wait=lock_wait,
     )
     by_task: dict = {}
@@ -439,6 +443,7 @@ def _measure(
             model=base["model"],
             jobs=jobs,
             fingerprint=setup,
+            linked=linked,
             lock_wait=lock_wait,
             # The live setup can change during the gate. These runs measure the same copy.
             same_templates=True,
@@ -471,6 +476,12 @@ def run_gate(
     base = json.loads(baseline_file().read_text())
     all_tasks, fixtures = tasks.load(gate_only=True)
     task_list = [t for t in all_tasks if t["id"] in base["gate"]["tasks"]]
+    defs = base.get("task_defs") or {}
+    edited = [
+        t["id"]
+        for t in task_list
+        if t["id"] in defs and defs[t["id"]] != tasks.definition(t, fixtures)
+    ]
     # Each gate run gets its own experiment, also if two runs start in the same second.
     stamp = "gate-" + time.strftime("%Y%m%d-%H%M%S")
     name, count = stamp, 1
@@ -478,9 +489,19 @@ def run_gate(
         count += 1
         name = f"{stamp}-{count}"
     fp = fingerprint or watch.fingerprint()
-    setup = watch.setup_hash(fp)
-    by_task = _measure(name, base, task_list, fixtures, jobs, setup, lock_wait)
-    ev = evaluate(base, by_task)
+    setup, linked = watch.setup_hash(fp), watch.linked_parts(fp)
+    try:
+        if edited:
+            raise runner.SetupChanged(
+                f"these tasks changed after the baseline: {', '.join(edited)}. Do 'setup-bench baseline' again."
+            )
+        by_task = _measure(
+            name, base, task_list, fixtures, jobs, setup, linked, lock_wait
+        )
+        ev = evaluate(base, by_task)
+    except runner.SetupChanged as e:
+        # The result is an error. It gets a record and a note, as each other error.
+        ev = {"result": "error", "reasons": [str(e)], "valid": 0.0}
     line = summary_line(ev, changes)
     record = {
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -544,6 +565,7 @@ def cmd_baseline(a: argparse.Namespace) -> int:
     name = a.exp or "baseline-" + time.strftime("%Y%m%d-%H%M")
     if not a.from_exp:
         task_list, fixtures = tasks.load([x for x in a.tiers.split(",") if x] or None)
+        fp = watch.fingerprint()
         runner.run_experiment(
             name,
             ["live"],
@@ -552,7 +574,8 @@ def cmd_baseline(a: argparse.Namespace) -> int:
             repeats=a.repeats,
             model=a.model,
             jobs=a.jobs,
-            fingerprint=watch.setup_hash(watch.fingerprint()),
+            fingerprint=watch.setup_hash(fp),
+            linked=watch.linked_parts(fp),
             lock_wait=a.lock_wait,
         )
     base = make_baseline(a.from_exp or name)

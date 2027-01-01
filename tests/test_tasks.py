@@ -63,6 +63,23 @@ class LoadTier(Folders):
         }
         self.assertEqual(task, want)
 
+    def test_the_definition_has_a_hash_for_the_session_and_one_for_the_score(self):
+        one = {**tasks.DEFAULTS, "id": "a", "prompt": "p", "fixtures": ["f"]}
+        one["checks"] = [{**CHECK, "name": "n"}]
+        fixtures = {"f": {"rev": "1"}, "other": {"rev": "1"}}
+        first = tasks.definition(one, fixtures)
+        new = [{**CHECK, "critical": True}]
+        for changes, files, same in (
+            ({"prompt": "q"}, {}, {"checks"}),
+            ({"timeout_s": 1}, {}, {"checks"}),
+            ({}, {"f": {"rev": "2"}}, {"checks"}),
+            ({"checks": new}, {}, {"run"}),
+            ({"critical": True}, {}, {"run"}),
+            ({"gate": True, "checks": [CHECK]}, {"other": 2}, {"run", "checks"}),
+        ):
+            got = tasks.definition({**one, **changes}, {**fixtures, **files})
+            self.assertEqual({k for k in first if got[k] == first[k]}, same, changes)
+
     def test_the_values_of_the_file_and_of_the_task_come_before_the_defaults(self):
         one = {"id": "a", "prompt": "p", "checks": [CHECK], "timeout_s": 30}
         self.tier("lookup", [one], defaults={"max_turns": 9, "timeout_s": 60})
