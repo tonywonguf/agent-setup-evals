@@ -43,6 +43,7 @@ MASK_DIRS = (
     ".claude-mem",
     ".claude/projects",
     ".claude/jobs",
+    ".claude/backups",
     ".task",
 )
 MASK_FILES = (
@@ -165,18 +166,26 @@ def bwrap_cmd(
     cmd += ["--bind", str(run / "home"), paths.SB_HOME]
     cmd += ["--bind", str(run / "work"), paths.SB_WORK]
     cmd += ["--ro-bind", str(run / "shims"), paths.SB_SHIMS]
+    # bwrap cannot make a mount at an absolute link, thus each mount is at its target.
     for rel in MASK_DIRS:
         if (paths.HOME / rel).is_dir():
-            cmd += ["--tmpfs", str(paths.HOME / rel)]
-    for rel in MASK_FILES:
-        if (paths.HOME / rel).is_file():
-            cmd += ["--ro-bind", "/dev/null", str(paths.HOME / rel)]
+            cmd += ["--tmpfs", str((paths.HOME / rel).resolve())]
+    files = {paths.HOME / rel for rel in MASK_FILES}
+    copies = set(paths.HOME.glob(".claude.json*"))
+    if any(".tmp." in f.name for f in copies):
+        # A live session renames its temporary copy after some milliseconds. bwrap cannot
+        # make a mount at a file that is gone. Thus only a copy that stays gets a mount.
+        time.sleep(0.5)
+        copies &= set(paths.HOME.glob(".claude.json*"))
+    for f in sorted(files | copies):
+        if f.is_file():
+            cmd += ["--ro-bind", "/dev/null", str(f.resolve())]
     # The data of the benchmark (answer keys, results) is not for the session.
     for p in (paths.DATA, paths.CACHE, paths.REPO):
-        if p.is_dir() and str(p.resolve()).startswith(str(paths.HOME) + "/"):
+        if p.is_dir() and paths.HOME.resolve() in p.resolve().parents:
             cmd += ["--tmpfs", str(p.resolve())]
     for p in repo_copies():
-        cmd += ["--tmpfs", str(p)]
+        cmd += ["--tmpfs", str(p.resolve())]
     # The runtime folder has the sockets of the desktop, of podman and of other sessions.
     runtime = f"/run/user/{os.getuid()}"
     if Path(runtime).is_dir():
@@ -307,6 +316,11 @@ def run(
         raise SandboxError(
             "an end check must have a file for stdout and a file for stderr"
         )
+    if "PATH" in env:
+        # The PATH of the session starts with a folder in /tmp. Outside the sandbox, a
+        # different user can make that folder, thus only the inner command gets this PATH.
+        argv = ["env", f"PATH={env['PATH']}", *argv]
+        env = {**env, "PATH": os.environ.get("PATH", DEFAULT_PATH)}
     cmd = bwrap_cmd(run_dir, argv, binds, cwd)
     if memory_max:
         cmd = scope_prefix(memory_max) + cmd

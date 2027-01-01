@@ -8,7 +8,7 @@ People rarely check the effect of a new rule or tool. A change that saves tokens
 
 ## How it works
 
-- Each session runs in a `bwrap` sandbox with a private copy of the setup. Recorders stand in for `sudo`, `ssh`, `gh` and similar commands.
+- Each session runs in a `bwrap` sandbox with a private config folder. Its skills, hooks and agents are read-only links. Recorders stand in for `sudo`, `ssh`, `gh` and similar commands.
 - A task is a prompt plus checks on the reply, the commands and the files.
 - An arm is a JSON list of changes to the copy, so a test changes one thing.
 - Comparisons are paired by task, with bootstrap intervals.
@@ -37,7 +37,7 @@ A stand-in program replaces `claude`, so the tests use no tokens. `tools/mutate.
 
 ## Limits
 
-- The sandbox protects against accidents, not against a hostile model. It hides known secret folders, but the session can read other files, has network access and holds your login token. Do not run untrusted tasks.
+- The sandbox protects against accidents, not against a hostile model. Recorders work by `PATH`: `/usr/bin/ssh` goes past them. Known secret folders are hidden, but not other files or system sockets. The session has network access and your login token. Do not run untrusted tasks.
 - Sessions use `bypassPermissions`.
 - The SWE-bench tier needs an external runner (not included).
 - Nine tasks are too few for a real decision. Write your own.
