@@ -15,6 +15,7 @@ The gate only reports. It does not change the setup.
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -281,8 +282,7 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    gate_dir().mkdir(parents=True, exist_ok=True)
-    (gate_dir() / "config.json").write_text(json.dumps(cfg, indent=1) + "\n")
+    paths.save_json(gate_dir() / "config.json", cfg)
 
 
 def mode() -> str:
@@ -340,7 +340,6 @@ def write_notes(ev: dict, line: str, record_file: Path) -> None:
     if mode() != "live":
         shadow_event(ev, line, record_file)
         return
-    cfg_file = gate_dir() / "config.json"
     cfg = load_config()
     text = f"{line} Record: {record_file}"
     _notify("auto", "report", "setup-bench-gate", line[:300])
@@ -373,8 +372,7 @@ def write_notes(ev: dict, line: str, record_file: Path) -> None:
         new_id = None
     if rc == 0 and new_id:
         cfg["fail_task"] = new_id
-        cfg_file.parent.mkdir(parents=True, exist_ok=True)
-        cfg_file.write_text(json.dumps(cfg, indent=1) + "\n")
+        save_config(cfg)
         _notify("note", new_id, text)
 
 
@@ -519,11 +517,10 @@ def cmd_baseline(a: argparse.Namespace) -> int:
         )
     base = make_baseline(a.from_exp or name)
     f = baseline_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
     if f.is_file():
         old = json.loads(f.read_text())
-        f.rename(f.with_name(f"baseline-{old.get('created', 0)}.json"))
-    f.write_text(json.dumps(base, indent=1) + "\n")
+        shutil.copy2(f, f.with_name(f"baseline-{old.get('created', 0)}.json"))
+    paths.save_json(f, base)
     g = base["gate"]
     print(f"baseline saved: {f}")
     print(

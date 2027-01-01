@@ -87,7 +87,10 @@ def load_arm(name: str) -> dict:
         p = paths.ARMS / f"{name}.json"
     if not p.is_file():
         raise ArmError(f"no arm file for '{name}'. Put it in {paths.ARMS}.")
-    arm = json.loads(p.read_text())
+    try:
+        arm = json.loads(p.read_text())
+    except ValueError as e:
+        raise ArmError(f"{p}: {e}") from e
     arm.setdefault("name", p.stem)
     arm.setdefault("base", "live")
     arm.setdefault("ops", [])

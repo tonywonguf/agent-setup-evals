@@ -347,6 +347,9 @@ class Template(unittest.TestCase):
             mirror.load_arm("bad")
         with self.assertRaises(mirror.ArmError):
             mirror.load_arm("absent")
+        (self.repo / "arms" / "text.json").write_text("{bad")
+        with self.assertRaisesRegex(mirror.ArmError, "text.json: "):
+            mirror.load_arm("text")
 
     def test_a_group_arm_has_the_ops_of_its_members_in_sequence(self):
         arms = self.repo / "arms"

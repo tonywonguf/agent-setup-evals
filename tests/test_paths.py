@@ -61,6 +61,12 @@ class Locations(unittest.TestCase):
             },
         )
 
+    def test_the_memory_folder_has_a_dash_for_each_special_character(self):
+        self.assertEqual(
+            locations(HOME="/home/john.doe_2")["LIVE_MEMORY"],
+            "/home/john.doe_2/.claude/projects/-home-john-doe-2/memory",
+        )
+
     def test_each_location_has_an_environment_name(self):
         got = locations(
             HOME="/home/someone",

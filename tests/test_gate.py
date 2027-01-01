@@ -64,6 +64,19 @@ def gate_runs(**changes):
     return out
 
 
+def full_disk(name):
+    """The write of the file `name`, or of its temporary file, stops after 10 characters."""
+    write = Path.write_text
+
+    def cut(path, text, *args, **options):
+        if not path.name.startswith(name):
+            return write(path, text, *args, **options)
+        write(path, text[:10], *args, **options)
+        raise OSError(28, "No space left on device")
+
+    return mock.patch.object(Path, "write_text", cut)
+
+
 class GateRule(unittest.TestCase):
     def test_the_same_setup_passes(self):
         ev = gate.evaluate(baseline(), gate_runs())
@@ -474,6 +487,12 @@ class ShadowMode(unittest.TestCase):
         self.assertEqual(gate.mode(), "shadow")
         (self.data / "gate" / "config.json").write_text("not json")
         self.assertEqual(gate.mode(), "shadow")
+
+    def test_a_full_disk_does_not_change_the_mode(self):
+        gate.save_config({"mode": "live"})
+        with full_disk("config.json"), self.assertRaises(OSError):
+            gate.save_config({"mode": "live", "note_task": "t"})
+        self.assertEqual(gate.mode(), "live")
 
     def test_shadow_mode_writes_the_log_and_no_note_on_a_task(self):
         self.event("fail")

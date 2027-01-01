@@ -76,8 +76,10 @@ def guard_reason() -> str:
             info[key] = int(rest.split()[0]) // 1024
     if info.get("MemAvailable", 1 << 30) < MIN_MEM_MB:
         return f"available memory {info['MemAvailable']} MB (limit {MIN_MEM_MB} MB)"
-    if info.get("SwapTotal", 0) and info.get("SwapFree", 1 << 30) < MIN_SWAP_MB:
-        return f"free swap {info['SwapFree']} MB (limit {MIN_SWAP_MB} MB)"
+    # A small swap file can never have MIN_SWAP_MB free.
+    min_swap = min(MIN_SWAP_MB, info.get("SwapTotal", 0) // 2)
+    if info.get("SwapFree", 1 << 30) < min_swap:
+        return f"free swap {info['SwapFree']} MB (limit {min_swap} MB)"
     try:
         some = Path("/proc/pressure/memory").read_text().splitlines()[0]
         psi = float(some.split("avg10=")[1].split()[0])
@@ -397,6 +399,12 @@ def run_experiment(
             raise tasks.TaskError(
                 f"the experiment '{name}' belongs to stage '{old_stage or 'none'}', not to stage '{stage or 'none'}'. Use a new experiment name."
             )
+    if not arm_names:
+        raise tasks.TaskError("the job has no arm")
+    # Without this test, the recorder `claude` of the sandbox takes the place of Claude Code.
+    for program in ("bwrap", paths.CLAUDE_BIN):
+        if not shutil.which(program):
+            raise tasks.TaskError(f"the program '{program}' is not in the PATH")
     # The experiment folder is in the data folder, thus the data folder for the lock exists.
     (exp / "results").mkdir(parents=True, exist_ok=True)
     with (paths.DATA / "run.lock").open("w") as lock:
@@ -464,7 +472,7 @@ def run_experiment(
                 "bench_commit": bench_commit(),
             }
         )
-        meta_file.write_text(json.dumps(meta, indent=1) + "\n")
+        paths.save_json(meta_file, meta)
 
         todo = []
         for rep in range(first_rep, first_rep + repeats):

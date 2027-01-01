@@ -445,7 +445,7 @@ def main(argv: list | None = None) -> int:
     except runner.StopJob as e:
         print(f"setup-bench stopped: {e}", file=sys.stderr)
         return 4
-    except (mirror.ArmError, tasks.TaskError) as e:
+    except (mirror.ArmError, tasks.TaskError, sandbox.SandboxError) as e:
         print(f"setup-bench: {e}", file=sys.stderr)
         return 2
     finally:

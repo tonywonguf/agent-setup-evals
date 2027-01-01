@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from setup_bench import gate, paths, runner, tasks, watch
-from tests.test_gate import IDS, baseline, gate_runs, result_record, run
+from tests.test_gate import IDS, baseline, full_disk, gate_runs, result_record, run
 
 STAMP = "20261127-230000"
 LIVE = {"hash": "h-live", "parts": {"skills": "s1"}, "lines": {}}
@@ -820,6 +820,13 @@ class Commands(GateHarness):
         self.assertEqual(self.bench.calls, [])
         base = json.loads(gate.baseline_file().read_text())
         self.assertEqual((base["exp"], base["repeats"]), ("old", 2))
+
+    def test_a_full_disk_keeps_the_old_baseline(self):
+        text = json.dumps({"created": 123, "exp": "first"})
+        gate.baseline_file().write_text(text)
+        with full_disk("baseline.json"), self.assertRaises(OSError):
+            self.baseline_cmd(exp="second")
+        self.assertEqual(gate.baseline_file().read_text(), text)
 
     def test_the_old_baseline_file_stays_with_its_time_in_the_name(self):
         gate.baseline_file().write_text(json.dumps({"created": 123, "exp": "first"}))

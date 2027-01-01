@@ -3,7 +3,9 @@
 Each location has an environment variable, so that the tests can use temporary folders.
 """
 
+import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -23,9 +25,7 @@ DATA = Path(os.environ.get("SETUP_BENCH_DATA", str(HOME / ".local/share/setup-be
 # Data that the benchmark can make again: templates, fixtures, sandbox folders.
 CACHE = Path(os.environ.get("SETUP_BENCH_CACHE", str(HOME / ".cache/setup-bench")))
 # The memory folder of the sessions that start in the home folder.
-LIVE_MEMORY = (
-    LIVE / "projects" / ("-" + str(HOME).strip("/").replace("/", "-")) / "memory"
-)
+LIVE_MEMORY = LIVE / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(HOME)) / "memory"
 
 # Paths inside the sandbox. They are the same for each run, so that the prompt cache and the
 # token counts do not change with the name of a run folder.
@@ -37,3 +37,11 @@ SB_CONFIG = SB_HOME + "/.claude"
 SB_PROJECT = "-tmp-sb-work"
 
 CLAUDE_BIN = os.environ.get("SETUP_BENCH_CLAUDE") or shutil.which("claude") or "claude"
+
+
+def save_json(f: Path, value: object) -> None:
+    """Write a JSON file. If the write fails or stops, the old file stays complete."""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(value, indent=1) + "\n")
+    tmp.rename(f)

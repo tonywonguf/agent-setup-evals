@@ -404,11 +404,7 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
-    f = state_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1) + "\n")
-    tmp.rename(f)
+    paths.save_json(state_file(), state)
 
 
 def mark_gated(fp: dict) -> None:

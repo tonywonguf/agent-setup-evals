@@ -88,6 +88,13 @@ class Guard(unittest.TestCase):
         Computer(self, mem=meminfo(swap_free_mb=2048))
         self.assertEqual(runner.guard_reason(), "")
 
+    def test_a_small_swap_file_that_is_free_is_sufficient(self):
+        # A swap file of 2 GiB gives 2047 MB here.
+        Computer(self, mem=meminfo(swap_total_mb=2047, swap_free_mb=2047))
+        self.assertEqual(runner.guard_reason(), "")
+        Computer(self, mem=meminfo(swap_total_mb=2047, swap_free_mb=1000))
+        self.assertEqual(runner.guard_reason(), "free swap 1000 MB (limit 1023 MB)")
+
     def test_a_computer_with_no_swap_has_no_swap_limit(self):
         Computer(self, mem=meminfo(swap_total_mb=0, swap_free_mb=0))
         self.assertEqual(runner.guard_reason(), "")

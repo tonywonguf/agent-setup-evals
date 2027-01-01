@@ -35,7 +35,7 @@ class Collection:
 class OwnValue(unittest.TestCase):
     def setUp(self):
         self.mod = load()
-        self.tmp = Path(tempfile.mkdtemp(prefix="sb-oom-"))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sb-oom-")))
 
     def file(self, text):
         p = self.tmp / "oom"
@@ -104,7 +104,9 @@ class GraderProcess(unittest.TestCase):
     """End-to-end: a new process with the folder in PYTHONPATH, as the harness starts the grader."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="sb-oom-e2e-"))
+        self.tmp = Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="sb-oom-e2e-"))
+        )
         pkg = self.tmp / "fake" / "docker" / "models"
         pkg.mkdir(parents=True)
         (self.tmp / "fake" / "docker" / "__init__.py").write_text("")

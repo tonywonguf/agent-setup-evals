@@ -59,7 +59,6 @@ class LoadTier(Folders):
             "timeout_s": 600,
             "gate": False,
             "critical": False,
-            "mcp": "safe",
             "kind": "session",
         }
         self.assertEqual(task, want)
@@ -90,6 +89,18 @@ class LoadTier(Folders):
         self.tier("lookup", [{**both, "checks": [{"type": "no such type"}]}])
         with self.assertRaisesRegex(tasks.TaskError, "task 'a': "):
             tasks.load_tier("lookup")
+
+    def test_a_file_that_is_not_json_is_an_error(self):
+        (self.tasks / "lookup.json").write_text("{bad")
+        with self.assertRaisesRegex(tasks.TaskError, "lookup.json: "):
+            tasks.load_tier("lookup")
+
+    def test_the_same_task_id_in_two_tiers_is_an_error(self):
+        one = {"id": "a", "prompt": "p", "checks": [CHECK]}
+        self.tier("lookup", [one])
+        self.tier("routing", [one])
+        with self.assertRaisesRegex(tasks.TaskError, "task id 'a' occurs two times"):
+            tasks.load(["lookup", "routing"])
 
     def test_an_issue_task_needs_an_instance_and_no_prompt(self):
         self.tier("swe", [{"id": "s", "kind": "swe", "instance": "repo__issue-1"}])

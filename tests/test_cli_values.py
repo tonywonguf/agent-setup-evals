@@ -188,6 +188,11 @@ class Run(CliCase):
         self.experiment.assert_not_called()
         self.fingerprint.assert_not_called()
 
+    def test_a_fault_of_the_sandbox_is_a_message(self):
+        self.experiment.side_effect = sandbox.SandboxError("no login token in x")
+        code, out, err = self.call("run", "--exp", "x")
+        self.assertEqual((code, out, err), (2, "", "setup-bench: no login token in x\n"))
+
 
 class TierOf(CliCase):
     def test_the_tier_of_each_task_of_all_tiers(self):

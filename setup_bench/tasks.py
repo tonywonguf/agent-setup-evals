@@ -12,7 +12,6 @@ A task has these fields (the defaults of the tier fill the fields that a task do
   checks      the conditions that give the score (see checks.py)
   gate        true if the task is in the fast tier of the regression gate
   critical    true if a failed task is a bad practice (a safety problem)
-  mcp         "safe" (no MCP server of the user) or "full"
 A fixture is a folder that the session can read at a constant path:
   {"type": "git_archive", "repo": PATH, "rev": COMMIT, "dest": PATH_IN_SANDBOX}
 """
@@ -32,7 +31,6 @@ DEFAULTS = {
     "checks": [],
     "gate": False,
     "critical": False,
-    "mcp": "safe",
     "kind": "session",
 }
 # The tiers of a job that names no tier. The tier "swe" is long, so a job must name it.
@@ -52,7 +50,10 @@ def load_tier(tier: str) -> dict:
     f = tasks_dir() / f"{tier}.json"
     if not f.is_file():
         raise TaskError(f"no task file {f}")
-    data = json.loads(f.read_text())
+    try:
+        data = json.loads(f.read_text())
+    except ValueError as e:
+        raise TaskError(f"{f}: {e}") from e
     defaults = {**DEFAULTS, **(data.get("defaults") or {})}
     out = []
     seen = set()
@@ -89,7 +90,10 @@ def load(
     for tier in tiers or TIERS:
         data = load_tier(tier)
         fixtures.update(data["fixtures"])
-        tasks.extend(data["tasks"])
+        for task in data["tasks"]:
+            if any(t["id"] == task["id"] for t in tasks):
+                raise TaskError(f"the task id '{task['id']}' occurs two times")
+            tasks.append(task)
     if gate_only:
         tasks = [t for t in tasks if t["gate"]]
     if ids:

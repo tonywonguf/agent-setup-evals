@@ -24,7 +24,12 @@ class ExampleTasks(unittest.TestCase):
         done = subprocess.run(
             ["bash", "-c", line],
             cwd=self.work,
-            env={**os.environ, "HOME": str(self.work)},
+            # The fix has the size of the fault, thus an old compiled file looks correct.
+            env={
+                **os.environ,
+                "HOME": str(self.work),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
             capture_output=True,
             text=True,
             check=False,

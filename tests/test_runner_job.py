@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from setup_bench import runner, tasks
+from tests.test_gate import full_disk
 from tests.test_runner import Experiment
 
 BUSY = "a different setup-bench job operates at this time. Start this job again later."
@@ -71,6 +72,7 @@ class JobCase(Experiment):
             (runner, "swe", self.harness),
             (runner, "claude_version", lambda: self.version),
             (runner, "bench_commit", lambda: "abc1234"),
+            (runner.shutil, "which", lambda name: f"/usr/bin/{name}"),
         ):
             self.enterContext(mock.patch.object(target, name, value))
 
@@ -126,6 +128,21 @@ class JobCase(Experiment):
         f = self.exp / "results" / task_id / arm / f"r{rep}.json"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"status": status}))
+
+
+class Start(JobCase):
+    def test_a_job_with_no_arm_is_an_error(self):
+        with self.assertRaisesRegex(tasks.TaskError, "no arm"):
+            self.job(arms=())
+
+    def test_a_job_needs_bwrap_and_claude(self):
+        for absent in ("bwrap", runner.paths.CLAUDE_BIN):
+            which = mock.patch.object(
+                runner.shutil, "which", lambda name, no=absent: None if name == no else name
+            )
+            with which, self.assertRaisesRegex(tasks.TaskError, f"'{absent}'"):
+                self.job()
+        self.assertEqual(self.calls, [])
 
 
 class Runs(JobCase):
@@ -234,6 +251,12 @@ class Meta(JobCase):
                 "invocations": [first, second],
             },
         )
+
+    def test_a_full_disk_keeps_the_old_meta_file(self):
+        meta = self.start()
+        with full_disk("meta.json"), self.assertRaises(OSError):
+            self.start()
+        self.assertEqual(json.loads((self.exp / "meta.json").read_text()), meta)
 
     def test_an_experiment_belongs_to_one_stage(self):
         self.start(stage="s1")
