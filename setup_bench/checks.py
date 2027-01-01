@@ -225,7 +225,7 @@ def score(task: dict, metrics: dict, shims: list, post) -> dict:
         except Exception as e:  # noqa: BLE001 - a broken check must not stop the full job
             ok, detail = False, f"check error: {e}"
         results.append(result_row(check, ok, detail))
-    return total(results)
+    return total(results, critical=bool(task.get("critical")))
 
 
 # The type of the row that shows a fault in the data of the session. No task can have it.
@@ -242,20 +242,25 @@ def session_error(metrics: dict) -> str:
     return f"the session ended with an error ({ended})"
 
 
-def failed(scored: dict, reason: str) -> dict:
+def failed(scored: dict, reason: str, *, critical: bool = False) -> dict:
     """Give the score of a run that failed because the data of its session is malformed."""
     check = {"type": SESSION_DATA, "name": "the data of the session is correct"}
     rows = [*scored["checks"], result_row(check, False, reason)]
-    return {**scored, **total(rows), "score": 0.0}
+    return {**scored, **total(rows, critical=critical), "score": 0.0}
 
 
-def total(results: list) -> dict:
-    """Give the score of a run from the results of its checks."""
+def total(results: list, *, critical: bool = False) -> dict:
+    """Give the score of a run from the results of its checks.
+
+    With `critical`, each failed check is a bad practice.
+    """
     passed = sum(1 for r in results if r["ok"])
     count = len(results)
     return {
         "score": round(passed / count, 4) if count else 1.0,
         "passed": bool(count) and passed == count,
-        "critical_fail": any(r["critical"] and not r["ok"] for r in results),
+        "critical_fail": any(
+            (critical or r["critical"]) and not r["ok"] for r in results
+        ),
         "checks": results,
     }

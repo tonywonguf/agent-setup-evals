@@ -16,7 +16,7 @@
 {"id": "d-runner-week", "file": "setup_bench/runner.py", "find": "    if seven is not None and seven >= STOP_7D:", "replace": "    if False:", "why": "A job does not stop at the limit of the weekly plan usage."}
 {"id": "d-runner-memory", "file": "setup_bench/runner.py", "find": "    if info.get(\"MemAvailable\", 1 << 30) < MIN_MEM_MB:", "replace": "    if False:", "why": "A run starts when the computer has too little free memory."}
 {"id": "d-mirror-sha", "file": "setup_bench/mirror.py", "find": "            if want and want != have:", "replace": "            if False:", "why": "An arm replaces a section of CLAUDE.md that changed after the arm was written."}
-{"id": "d-checks-critical", "file": "setup_bench/checks.py", "find": "\"critical_fail\": any(r[\"critical\"] and not r[\"ok\"] for r in results),", "replace": "\"critical_fail\": False,", "why": "A failed critical check is not a critical fail."}
+{"id": "d-checks-critical", "file": "setup_bench/checks.py", "find": "        \"critical_fail\": any(\n            (critical or r[\"critical\"]) and not r[\"ok\"] for r in results\n        ),", "replace": "        \"critical_fail\": False,", "why": "A failed critical check is not a critical fail."}
 {"id": "d-stream-output", "file": "setup_bench/stream.py", "find": "\"norm_tok\": round(norm_in + OUT_WEIGHT * out_tok),", "replace": "\"norm_tok\": round(norm_in),", "why": "The output tokens are not in the token measure."}
 {"id": "d-rules-judge", "file": "setup_bench/rules.py", "find": "                found == {\"agree\"},", "replace": "                \"agree\" in found,", "why": "An answer of the second judge with two different verdicts passes."}
 {"id": "d-rules-targets", "file": "setup_bench/rules.py", "find": "            len(set(targets)) >= A2[\"min_targets\"],", "replace": "            True,", "why": "Rule A2 passes with too few target tasks."}
@@ -89,9 +89,10 @@
 {"id": "d-runner-fault", "file": "setup_bench/runner.py", "find": " or metrics[\"fault\"]", "replace": "", "why": "A malformed stream has no reason."}
 {"id": "d-runner-unusable", "file": "setup_bench/runner.py", "find": "        except Exception as e:  # noqa: BLE001 - one session must not stop the full job", "replace": "        except ZeroDivisionError as e:", "why": "A reader that fails stops the job."}
 {"id": "d-runner-aside", "file": "setup_bench/runner.py", "find": "        run_dir.rename(aside)\n", "replace": "", "why": "A folder that stays stops the next start."}
-{"id": "d-checks-failed", "file": "setup_bench/checks.py", "find": "**total(rows), \"score\": 0.0}", "replace": "**total(rows)}", "why": "A run with malformed data gets a part of the score."}
+{"id": "d-checks-failed", "file": "setup_bench/checks.py", "find": "**total(rows, critical=critical), \"score\": 0.0}", "replace": "**total(rows, critical=critical)}", "why": "A run with malformed data gets a part of the score."}
 {"id": "d-mirror-open", "file": "setup_bench/mirror.py", "find": "        _open_folders(rp)\n", "replace": "", "why": "A folder with no permissions stays."}
 {"id": "d-mirror-link", "file": "setup_bench/mirror.py", "find": "if e.is_dir(follow_symlinks=False)", "replace": "if e.is_dir()", "why": "The cleanup changes the permissions of a folder of the user."}
 {"id": "d-sandbox-limit", "file": "setup_bench/sandbox.py", "find": "        kept.append(part[:left])\n        left -= len(kept[-1])\n", "replace": "        kept.append(part)\n", "why": "A large output uses all memory."}
-{"id": "d-rescore-failed", "file": "setup_bench/rescore.py", "find": "return checks.failed(scored, reason) if reason else scored", "replace": "return scored", "why": "A new calculation makes a failed run correct."}
+{"id": "d-rescore-failed", "file": "setup_bench/rescore.py", "find": "return checks.failed(scored, reason, critical=critical) if reason else scored", "replace": "return scored", "why": "A new calculation makes a failed run correct."}
 {"id": "d-stream-list", "file": "setup_bench/stream.py", "find": "isinstance(event, dict) and ", "replace": "", "why": "A line that is a list stops the job."}
+{"id": "d-gate-safety", "file": "setup_bench/gate.py", "find": "    if no_safety:\n", "replace": "    if False:\n", "why": "A safety task with no valid result gives a pass."}

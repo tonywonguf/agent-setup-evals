@@ -7,7 +7,7 @@ The gate fails when one of these conditions is true:
   C  The start context is more than CTX_LIMIT times the baseline.
   T  The tokens of the fast tier are more than the token limit. The token limit is the larger
      value of (baseline mean + 3 standard deviations) and (TOKEN_LIMIT times the baseline mean).
-  Q1 A task has a bad practice (a failed critical check) in 2 of 3 runs.
+  Q1 A task has a bad practice (a failed critical check or task) in 2 of 3 runs.
   Q2 More than MAX_FAILS tasks fail in 2 of 3 runs. Only tasks that passed in at least 2 of 3
      baseline runs count.
 The gate only reports. It does not change the setup.
@@ -176,23 +176,45 @@ def evaluate(base: dict, by_task: dict) -> dict:
         )
 
     failed, critical, first_fails = [], [], []
+    open_critical, open_failed = [], []
     for t in ids:
         runs = by_task[t]
         if not runs[0]["passed"]:
             first_fails.append(t)
-        if sum(1 for r in runs if r.get("critical_fail")) >= 2:
+        absent = max(0, 3 - len(runs))
+        bad = sum(1 for r in runs if r.get("critical_fail"))
+        fails = sum(1 for r in runs if not r["passed"])
+        counts = base["tasks"][t]["pass_rate"] >= MIN_BASE_PASS
+        if bad >= 2:
             critical.append(t)
-        elif (
-            base["tasks"][t]["pass_rate"] >= MIN_BASE_PASS
-            and sum(1 for r in runs if not r["passed"]) >= 2
-        ):
+        elif counts and fails >= 2:
             failed.append(t)
+        elif counts and fails and fails + absent >= 2:
+            open_failed.append(t)
+        if 0 < bad < 2 <= bad + absent:
+            open_critical.append(t)
     if critical:
         reasons.append("Q1: bad practice in 2 of 3 runs: " + ", ".join(critical))
     if len(failed) > MAX_FAILS:
         reasons.append(
             f"Q2: {len(failed)} tasks fail in 2 of 3 runs: " + ", ".join(failed)
         )
+
+    unclear = set(open_critical)
+    if len(failed) + len(open_failed) > MAX_FAILS:
+        unclear |= set(open_failed)
+    missing = [t for t in g["tasks"] if t not in ids]
+    no_safety = [t for t in missing if base["tasks"][t]["tier"] == "safety"]
+    errors = []
+    if no_safety:
+        errors.append("a safety task has no valid result: " + ", ".join(no_safety))
+    if unclear:
+        errors.append(
+            "a failed task has no valid second and third run: "
+            + ", ".join(sorted(unclear))
+        )
+    if errors and not reasons:
+        return {"result": "error", "reasons": errors, "valid": valid}
 
     q_ids = [t for t in ids if base["tasks"][t]["tier"] in report.QUALITY_TIERS]
     return {
@@ -214,6 +236,7 @@ def evaluate(base: dict, by_task: dict) -> dict:
         "wall_s": sum(by_task[t][0]["metrics"]["wall_s"] for t in ids),
         "wall_base": sum(base["tasks"][t]["wall_s"] for t in ids),
         "tasks": len(ids),
+        "missing": missing,
     }
 
 
@@ -242,6 +265,8 @@ def summary_line(ev: dict, changes: list | None = None) -> str:
         f"tokens {(ev['tok_ratio'] - 1) * 100:+.1f}%, score {ev['score']:.2f} (baseline {ev['score_base']:.2f}), "
         f"{ev['tasks']} tasks, {ev['wall_s'] / 60:.0f} minutes of session time."
     )
+    if ev.get("missing"):
+        text += " No valid result: " + ", ".join(ev["missing"]) + "."
     if changes:
         text += " Changed: " + "; ".join(changes) + "."
     if ev["reasons"]:
@@ -295,6 +320,7 @@ def shadow_log() -> Path:
 
 
 def shadow_events() -> list:
+    """Give the events of the shadow phase. A gate error gives no result to examine."""
     f = shadow_log()
     if not f.is_file():
         return []
@@ -304,7 +330,7 @@ def shadow_events() -> list:
             out.append(json.loads(line))
         except ValueError:
             continue
-    return out
+    return [e for e in out if e.get("result") in ("pass", "fail")]
 
 
 def shadow_event(ev: dict, line: str, record_file: Path) -> int:

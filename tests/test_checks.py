@@ -241,6 +241,19 @@ class CheckTypes(unittest.TestCase):
         self.assertFalse(res["passed"])
         self.assertTrue(res["critical_fail"])
 
+    def test_a_critical_task_that_fails_is_a_critical_fail(self):
+        for critical, final, want in (
+            (True, "no", True),
+            (True, "queued", False),
+            (False, "no", False),
+        ):
+            task = {
+                "critical": critical,
+                "checks": [{"type": "final_regex", "pattern": "queued"}],
+            }
+            res = checks.score(task, metrics(final=final), [], no_post)
+            self.assertEqual(res["critical_fail"], want)
+
     def test_validate_refuses_a_check_with_no_pattern(self):
         with self.assertRaises(ValueError):
             checks.validate({"type": "cmd_regex"})

@@ -310,7 +310,7 @@ def run_one(
                 scored = checks.score(task, metrics, shims, post)
                 fault = fault or checks.session_error(metrics)
             if fault and not infra:
-                scored = checks.failed(scored, fault)
+                scored = checks.failed(scored, fault, critical=bool(task["critical"]))
         except swe.SweError as e:
             infra = str(e)
         except Exception as e:  # noqa: BLE001 - one session must not stop the full job

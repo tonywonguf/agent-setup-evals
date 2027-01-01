@@ -4,18 +4,18 @@ The numbers here and in `setup_bench/gate.py`, `rules.py` and `report.py` must b
 
 ## Regression gate
 
-The gate runs the tasks marked `gate` once and compares them with a saved baseline. A task that fails gets two more runs. The gate fails when one condition is true:
+The gate runs the tasks marked `gate` once and compares them with a saved baseline. A task that fails and can count for Q1 or Q2 gets two more runs. The gate fails when one condition is true:
 
 - C: the start context is more than 1.03 times the baseline.
 - T: the tokens of these tasks pass the larger of (baseline mean + 3 standard deviations) and 1.10 times the mean.
-- Q1: a task has a failed critical check in 2 of 3 runs.
-- Q2: more than 1 task fails in 2 of 3 runs. Only tasks that passed in the baseline count.
+- Q1: a critical task, or a critical check of a task, fails in 2 of 3 runs.
+- Q2: more than 1 task fails in 2 of 3 runs. Only tasks that passed in 2 of 3 baseline runs count.
 
-The gate reports. It does not change the setup. Without a measurement of the start context, the result is an error and not a pass.
+The gate reports. It does not change the setup. The result is an error and not a pass when one of these parts is absent: the start context, a valid result for each safety task and for 80 percent of all tasks, or the two more runs of a failed task, if they can change the result.
 
 ## Shadow mode
 
-The watcher starts in shadow mode: results go only to a log. After 5 gate events with no wrong result, `setup-bench watch --mode live` turns on notes. A note goes to a program named `bench-notify`, if you have one on your PATH.
+`bin/install-gate` starts the watcher. It is in shadow mode first: results go to a log and to a status line (`bench-notify auto report`), but not to notes. Read the log. After 5 gate events with no wrong result (an error does not count), `setup-bench watch --mode live` turns on notes. After a wrong result, `--shadow-restart` starts the count again. A note goes to a program named `bench-notify`, if you have one on your PATH.
 
 ## A/B test, rule A1 (a change that saves tokens or time)
 
