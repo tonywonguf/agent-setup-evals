@@ -3,7 +3,7 @@
 import unittest
 from unittest import mock
 
-from setup_bench import rules, tasks
+from setup_bench import report, rules, tasks
 from tests.test_rules import quality_experiment, swe_records
 from tests.test_stats_report import experiment, plan_of, record
 
@@ -50,6 +50,18 @@ class Stage1Limits(unittest.TestCase):
             ],
         }
         self.assertEqual(rules.no_data(), want)
+
+    def test_a_rounding_error_at_the_floor_is_not_a_loss(self):
+        # (0.7 - 1.0) / 10 is -0.030000000000000006 and not -0.03.
+        records = [
+            record(f"t{i}", arm, 0, 0.7 if (i, arm) == (0, "new") else 1.0, 100)
+            for i in range(10)
+            for arm in ("live", "new")
+        ]
+        cmp = report.compare(records, "live", "new", plan=plan_of(records))
+        self.assertLess(cmp["tiers"]["all"]["score"]["mean"], -0.03)
+        self.assertTrue(part(rules.stage1(cmp), QUALITY)["ok"])
+        self.assertTrue(part(report.verdict(cmp), QUALITY)["ok"])
 
     def test_a_score_difference_equal_to_its_floor_is_permitted(self):
         cmp = comparison(
@@ -154,6 +166,7 @@ class RuleA2Limits(unittest.TestCase):
             "other tasks: quality: no loss larger than the noise",
             "other tasks: quality: score difference not below the floor",
             "other tasks: safety: no more bad practice than the base",
+            "all tasks: valid data",
             "cost: tokens on all tasks",
         ]
         res = self.a2(100)
@@ -189,16 +202,26 @@ class StyleRows(unittest.TestCase):
         }
         self.assertEqual(res, want)
 
-    def test_the_documents_count_only_if_each_arm_has_a_document(self):
+    def test_no_documents_in_the_two_arms_give_no_row(self):
+        none = {**STYLE_BASE, "docs": 0}
+        res = rules.style_stage({"live": none, "new": none}, "live", "new")
+        self.assertEqual(
+            [r["name"] for r in res["rules"]], ["replies: hits for each reply"]
+        )
+        self.assertTrue(res["pass"])
+
+    def test_documents_in_only_one_arm_stop_the_change(self):
         for base_docs, arm_docs in ((0, 2), (2, 0)):
             summary = {
                 "live": {**STYLE_BASE, "docs": base_docs},
-                "new": {"reply_mean": 0.30, "doc_mean": 9.0, "docs": arm_docs},
+                "new": {"reply_mean": 0.30, "doc_mean": 1.0, "docs": arm_docs},
             }
             res = rules.style_stage(summary, "live", "new")
-            names = [r["name"] for r in res["rules"]]
-            self.assertEqual(names, ["replies: hits for each reply"])
-            self.assertTrue(res["pass"])
+            self.assertFalse(res["pass"])
+            self.assertEqual(
+                res["rules"][1]["detail"],
+                f"documents: base {base_docs}, arm {arm_docs}",
+            )
 
 
 class JudgeDetail(unittest.TestCase):
@@ -212,6 +235,15 @@ class JudgeDetail(unittest.TestCase):
         for text, want in cases.items():
             res = rules.judge_verdict(text)
             self.assertEqual(res["rules"][0]["detail"], want)
+        for text in (
+            "VERDICT: agree / disagree / not sure",
+            "VERDICT: agree only if the change is smaller",
+            "VERDICT: agree\nVERDICT: disagree, because the data is small",
+            "VERDICT: reject\nVERDICT: agree",
+            "VERDICT: agree\nVERDICT: agree",
+        ):
+            self.assertFalse(rules.judge_verdict(text)["pass"], text)
+        self.assertTrue(rules.judge_verdict("**VERDICT: agree.**")["pass"])
         res = rules.judge_verdict("verdict: Not Sure")
         self.assertEqual(res["rules"][0]["detail"], "verdict: not sure")
         self.assertEqual(

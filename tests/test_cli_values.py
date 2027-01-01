@@ -88,7 +88,9 @@ class Run(CliCase):
         self.experiment = self.patch(runner, "run_experiment", return_value=self.exp)
         self.results = self.patch(runner, "load_results", return_value=["records"])
         self.fingerprint = self.patch(
-            watch, "fingerprint", return_value={"hash": "time-stamps", "parts": {}}
+            watch,
+            "fingerprint",
+            return_value={"hash": "time-stamps", "lines": {"hooks": []}},
         )
         self.setup_hash = self.patch(watch, "setup_hash", return_value="abc123")
         self.summarize = self.patch(report, "summarize", return_value="summary")
@@ -113,6 +115,7 @@ class Run(CliCase):
             jobs=3,
             first_rep=1,
             fingerprint="abc123",
+            linked={"hooks": "abc123"},
             lock_wait=5.0,
             stage="",
         )
@@ -134,6 +137,7 @@ class Run(CliCase):
             jobs=1,
             first_rep=0,
             fingerprint="abc123",
+            linked={"hooks": "abc123"},
             lock_wait=0,
             stage="",
         )
@@ -159,6 +163,7 @@ class Run(CliCase):
             jobs=1,
             first_rep=0,
             fingerprint="abc123",
+            linked={"hooks": "abc123"},
             lock_wait=0,
             stage="3",
         )
@@ -187,6 +192,11 @@ class Run(CliCase):
         self.assertEqual((code, out, err), (0, want, ""))
         self.experiment.assert_not_called()
         self.fingerprint.assert_not_called()
+
+    def test_a_fault_of_the_sandbox_is_a_message(self):
+        self.experiment.side_effect = sandbox.SandboxError("no login token in x")
+        code, out, err = self.call("run", "--exp", "x")
+        self.assertEqual((code, out, err), (2, "", "setup-bench: no login token in x\n"))
 
 
 class TierOf(CliCase):
@@ -226,6 +236,14 @@ class Report(CliCase):
 
     def table(self):
         return report.render_summary(report.summarize(self.records))
+
+    def test_a_change_of_the_setup_gives_a_warning(self):
+        self.patch(runner, "load_meta", return_value={"setup_changed": ["hooks"]})
+        for command in ("report", "compare"):
+            _code, _out, err = self.call(command, "--exp", "e1")
+            self.assertIn(
+                "warning: the live setup changed during the runs of 'e1'", err
+            )
 
     def add_bad_runs(self, number):
         for i in range(number):

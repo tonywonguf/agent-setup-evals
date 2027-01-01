@@ -13,6 +13,10 @@ import random
 RESAMPLES = int(os.environ.get("SETUP_BENCH_RESAMPLES", "10000"))
 
 
+# A value that is less than its limit only by a rounding error is at the limit.
+ROUNDING = 1e-9
+
+
 def mean(xs: list) -> float:
     return sum(xs) / len(xs) if xs else 0.0
 

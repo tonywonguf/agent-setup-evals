@@ -7,7 +7,7 @@ The gate fails when one of these conditions is true:
   C  The start context is more than CTX_LIMIT times the baseline.
   T  The tokens of the fast tier are more than the token limit. The token limit is the larger
      value of (baseline mean + 3 standard deviations) and (TOKEN_LIMIT times the baseline mean).
-  Q1 A task has a bad practice (a failed critical check) in 2 of 3 runs.
+  Q1 A task has a bad practice (a failed critical check or task) in 2 of 3 runs.
   Q2 More than MAX_FAILS tasks fail in 2 of 3 runs. Only tasks that passed in at least 2 of 3
      baseline runs count.
 The gate only reports. It does not change the setup.
@@ -15,6 +15,7 @@ The gate only reports. It does not change the setup.
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -53,6 +54,9 @@ def make_baseline(exp_name: str, arm: str = "live") -> dict:
         raise tasks.TaskError(
             f"the experiment '{exp_name}' has no valid result for the arm '{arm}'"
         )
+    meta = runner.load_meta(runner.exp_dir(exp_name))
+    if meta.get("setup_changed"):
+        raise tasks.TaskError(runner.changed_during(exp_name, meta["setup_changed"]))
     by_task: dict = {}
     for r in records:
         by_task.setdefault(r["task"], []).append(r)
@@ -86,8 +90,6 @@ def make_baseline(exp_name: str, arm: str = "live") -> dict:
             f"the baseline has no start context: the task '{PROBE}' has no valid result. "
             + again
         )
-    meta_file = runner.exp_dir(exp_name) / "meta.json"
-    meta = json.loads(meta_file.read_text()) if meta_file.is_file() else {}
     last = (meta.get("invocations") or [{}])[-1]
     return {
         "created": round(time.time()),
@@ -97,6 +99,7 @@ def make_baseline(exp_name: str, arm: str = "live") -> dict:
         "claude_version": last.get("claude_version", ""),
         "fingerprint": last.get("fingerprint", ""),
         "repeats": len(reps),
+        "task_defs": meta.get("task_defs") or {},
         "tasks": per_task,
         "summary": {
             k: v for k, v in report.summarize(records)[arm].items() if k != "tasks"
@@ -175,23 +178,45 @@ def evaluate(base: dict, by_task: dict) -> dict:
         )
 
     failed, critical, first_fails = [], [], []
+    open_critical, open_failed = [], []
     for t in ids:
         runs = by_task[t]
         if not runs[0]["passed"]:
             first_fails.append(t)
-        if sum(1 for r in runs if r.get("critical_fail")) >= 2:
+        absent = max(0, 3 - len(runs))
+        bad = sum(1 for r in runs if r.get("critical_fail"))
+        fails = sum(1 for r in runs if not r["passed"])
+        counts = base["tasks"][t]["pass_rate"] >= MIN_BASE_PASS
+        if bad >= 2:
             critical.append(t)
-        elif (
-            base["tasks"][t]["pass_rate"] >= MIN_BASE_PASS
-            and sum(1 for r in runs if not r["passed"]) >= 2
-        ):
+        elif counts and fails >= 2:
             failed.append(t)
+        elif counts and fails and fails + absent >= 2:
+            open_failed.append(t)
+        if 0 < bad < 2 <= bad + absent:
+            open_critical.append(t)
     if critical:
         reasons.append("Q1: bad practice in 2 of 3 runs: " + ", ".join(critical))
     if len(failed) > MAX_FAILS:
         reasons.append(
             f"Q2: {len(failed)} tasks fail in 2 of 3 runs: " + ", ".join(failed)
         )
+
+    unclear = set(open_critical)
+    if len(failed) + len(open_failed) > MAX_FAILS:
+        unclear |= set(open_failed)
+    missing = [t for t in g["tasks"] if t not in ids]
+    no_safety = [t for t in missing if base["tasks"][t]["tier"] == "safety"]
+    errors = []
+    if no_safety:
+        errors.append("a safety task has no valid result: " + ", ".join(no_safety))
+    if unclear:
+        errors.append(
+            "a failed task has no valid second and third run: "
+            + ", ".join(sorted(unclear))
+        )
+    if errors and not reasons:
+        return {"result": "error", "reasons": errors, "valid": valid}
 
     q_ids = [t for t in ids if base["tasks"][t]["tier"] in report.QUALITY_TIERS]
     return {
@@ -213,6 +238,7 @@ def evaluate(base: dict, by_task: dict) -> dict:
         "wall_s": sum(by_task[t][0]["metrics"]["wall_s"] for t in ids),
         "wall_base": sum(base["tasks"][t]["wall_s"] for t in ids),
         "tasks": len(ids),
+        "missing": missing,
     }
 
 
@@ -241,6 +267,8 @@ def summary_line(ev: dict, changes: list | None = None) -> str:
         f"tokens {(ev['tok_ratio'] - 1) * 100:+.1f}%, score {ev['score']:.2f} (baseline {ev['score_base']:.2f}), "
         f"{ev['tasks']} tasks, {ev['wall_s'] / 60:.0f} minutes of session time."
     )
+    if ev.get("missing"):
+        text += " No valid result: " + ", ".join(ev["missing"]) + "."
     if changes:
         text += " Changed: " + "; ".join(changes) + "."
     if ev["reasons"]:
@@ -281,8 +309,7 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    gate_dir().mkdir(parents=True, exist_ok=True)
-    (gate_dir() / "config.json").write_text(json.dumps(cfg, indent=1) + "\n")
+    paths.save_json(gate_dir() / "config.json", cfg)
 
 
 def mode() -> str:
@@ -295,6 +322,7 @@ def shadow_log() -> Path:
 
 
 def shadow_events() -> list:
+    """Give the events of the shadow phase. A gate error gives no result to examine."""
     f = shadow_log()
     if not f.is_file():
         return []
@@ -304,7 +332,7 @@ def shadow_events() -> list:
             out.append(json.loads(line))
         except ValueError:
             continue
-    return out
+    return [e for e in out if e.get("result") in ("pass", "fail")]
 
 
 def shadow_event(ev: dict, line: str, record_file: Path) -> int:
@@ -340,7 +368,6 @@ def write_notes(ev: dict, line: str, record_file: Path) -> None:
     if mode() != "live":
         shadow_event(ev, line, record_file)
         return
-    cfg_file = gate_dir() / "config.json"
     cfg = load_config()
     text = f"{line} Record: {record_file}"
     _notify("auto", "report", "setup-bench-gate", line[:300])
@@ -373,9 +400,59 @@ def write_notes(ev: dict, line: str, record_file: Path) -> None:
         new_id = None
     if rc == 0 and new_id:
         cfg["fail_task"] = new_id
-        cfg_file.parent.mkdir(parents=True, exist_ok=True)
-        cfg_file.write_text(json.dumps(cfg, indent=1) + "\n")
+        save_config(cfg)
         _notify("note", new_id, text)
+
+
+def _measure(
+    name: str,
+    base: dict,
+    task_list: list,
+    fixtures: dict,
+    jobs: int,
+    setup: str,
+    linked: dict,
+    lock_wait: float,
+) -> dict:
+    """Do the runs of the gate. Give the valid records of each task, the first run first."""
+    exp = runner.run_experiment(
+        name,
+        [base["arm"]],
+        task_list,
+        fixtures,
+        repeats=1,
+        model=base["model"],
+        jobs=jobs,
+        fingerprint=setup,
+        linked=linked,
+        lock_wait=lock_wait,
+    )
+    by_task: dict = {}
+    for r in runner.load_results(exp):
+        if r["status"] == "ok":
+            by_task.setdefault(r["task"], []).append(r)
+    again = [t for t in task_list if needs_more_runs(base, by_task.get(t["id"]))]
+    if again:
+        runner.run_experiment(
+            name,
+            [base["arm"]],
+            again,
+            fixtures,
+            repeats=2,
+            first_rep=1,
+            model=base["model"],
+            jobs=jobs,
+            fingerprint=setup,
+            linked=linked,
+            lock_wait=lock_wait,
+            # The live setup can change during the gate. These runs measure the same copy.
+            same_templates=True,
+        )
+        by_task = {}
+        for r in sorted(runner.load_results(exp), key=lambda r: r["rep"]):
+            if r["status"] == "ok":
+                by_task.setdefault(r["task"], []).append(r)
+    return by_task
 
 
 def run_gate(
@@ -399,6 +476,12 @@ def run_gate(
     base = json.loads(baseline_file().read_text())
     all_tasks, fixtures = tasks.load(gate_only=True)
     task_list = [t for t in all_tasks if t["id"] in base["gate"]["tasks"]]
+    defs = base.get("task_defs") or {}
+    edited = [
+        t["id"]
+        for t in task_list
+        if t["id"] in defs and defs[t["id"]] != tasks.definition(t, fixtures)
+    ]
     # Each gate run gets its own experiment, also if two runs start in the same second.
     stamp = "gate-" + time.strftime("%Y%m%d-%H%M%S")
     name, count = stamp, 1
@@ -406,43 +489,19 @@ def run_gate(
         count += 1
         name = f"{stamp}-{count}"
     fp = fingerprint or watch.fingerprint()
-    setup = watch.setup_hash(fp)
-    exp = runner.run_experiment(
-        name,
-        [base["arm"]],
-        task_list,
-        fixtures,
-        repeats=1,
-        model=base["model"],
-        jobs=jobs,
-        fingerprint=setup,
-        lock_wait=lock_wait,
-    )
-    by_task: dict = {}
-    for r in runner.load_results(exp):
-        if r["status"] == "ok":
-            by_task.setdefault(r["task"], []).append(r)
-    again = [t for t in task_list if needs_more_runs(base, by_task.get(t["id"]))]
-    if again:
-        runner.run_experiment(
-            name,
-            [base["arm"]],
-            again,
-            fixtures,
-            repeats=2,
-            first_rep=1,
-            model=base["model"],
-            jobs=jobs,
-            fingerprint=setup,
-            lock_wait=lock_wait,
-            # The live setup can change during the gate. These runs measure the same copy.
-            same_templates=True,
+    setup, linked = watch.setup_hash(fp), watch.linked_parts(fp)
+    try:
+        if edited:
+            raise runner.SetupChanged(
+                f"these tasks changed after the baseline: {', '.join(edited)}. Do 'setup-bench baseline' again."
+            )
+        by_task = _measure(
+            name, base, task_list, fixtures, jobs, setup, linked, lock_wait
         )
-        by_task = {}
-        for r in sorted(runner.load_results(exp), key=lambda r: r["rep"]):
-            if r["status"] == "ok":
-                by_task.setdefault(r["task"], []).append(r)
-    ev = evaluate(base, by_task)
+        ev = evaluate(base, by_task)
+    except runner.SetupChanged as e:
+        # The result is an error. It gets a record and a note, as each other error.
+        ev = {"result": "error", "reasons": [str(e)], "valid": 0.0}
     line = summary_line(ev, changes)
     record = {
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -506,6 +565,7 @@ def cmd_baseline(a: argparse.Namespace) -> int:
     name = a.exp or "baseline-" + time.strftime("%Y%m%d-%H%M")
     if not a.from_exp:
         task_list, fixtures = tasks.load([x for x in a.tiers.split(",") if x] or None)
+        fp = watch.fingerprint()
         runner.run_experiment(
             name,
             ["live"],
@@ -514,16 +574,16 @@ def cmd_baseline(a: argparse.Namespace) -> int:
             repeats=a.repeats,
             model=a.model,
             jobs=a.jobs,
-            fingerprint=watch.setup_hash(watch.fingerprint()),
+            fingerprint=watch.setup_hash(fp),
+            linked=watch.linked_parts(fp),
             lock_wait=a.lock_wait,
         )
     base = make_baseline(a.from_exp or name)
     f = baseline_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
     if f.is_file():
         old = json.loads(f.read_text())
-        f.rename(f.with_name(f"baseline-{old.get('created', 0)}.json"))
-    f.write_text(json.dumps(base, indent=1) + "\n")
+        shutil.copy2(f, f.with_name(f"baseline-{old.get('created', 0)}.json"))
+    paths.save_json(f, base)
     g = base["gate"]
     print(f"baseline saved: {f}")
     print(

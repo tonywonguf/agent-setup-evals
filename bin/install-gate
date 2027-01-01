@@ -36,6 +36,10 @@ install() {
   "$bin_dir/setup-bench" watch || return 1
 }
 
+if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "--undo" ]; }; then
+  echo "Use: bin/install-gate, or bin/install-gate --undo" >&2
+  exit 2
+fi
 if [ "${1:-}" = "--undo" ]; then
   undo
   echo "The timer is off and the links are removed. The results in ~/.local/share/setup-bench stay."
@@ -52,6 +56,21 @@ if [ ! -f "$HOME/.local/share/setup-bench/baseline.json" ]; then
   echo "No baseline. Do '$repo/bin/setup-bench baseline' first." >&2
   exit 2
 fi
+
+unit_path=$(sed -n 's/^Environment=PATH=//p' "$repo/systemd/setup-bench-watch.service" | sed "s|%h|$HOME|g")
+for program in claude bwrap; do
+  if ! (PATH=$unit_path; command -v "$program") >/dev/null; then
+    echo "The timer cannot find '$program' in its PATH ($unit_path). Make a link to it in $bin_dir first." >&2
+    exit 2
+  fi
+done
+
+for place in "$bin_dir/setup-bench" "$unit_dir/setup-bench-watch.service" "$unit_dir/setup-bench-watch.timer"; do
+  if [ -e "$place" ] && [ ! -L "$place" ]; then
+    echo "$place is not a link. Move it to a different place first." >&2
+    exit 2
+  fi
+done
 
 if ! install; then
   echo "The install failed. The script stops the timer and removes the links." >&2

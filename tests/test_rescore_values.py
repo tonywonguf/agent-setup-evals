@@ -250,6 +250,21 @@ class Changes(Exp):
         # The temporary file does not stay.
         self.assertEqual([p.name for p in result.parent.iterdir()], ["r0.json"])
 
+    def test_the_meta_file_gets_the_new_checks_of_the_tasks(self):
+        self.add(0)
+        self.add(0, task="box")
+        old = {"run": "1", "checks": "2"}
+        meta = {"name": "e1", "task_defs": {"x": old, "box": old}}
+        f = self.exp / "meta.json"
+        paths.save_json(f, meta)
+        rescore.rescore("e1", write=False)
+        self.assertEqual(json.loads(f.read_text()), meta)
+        rescore.rescore("e1", write=True)
+        # The run of `box` has no usable old result, thus it keeps the old checks.
+        new = {"run": "1", "checks": tasks.definition(TASK, {})["checks"]}
+        want = {"name": "e1", "task_defs": {"x": new, "box": old}}
+        self.assertEqual(json.loads(f.read_text()), want)
+
     def test_no_write_keeps_the_result_file(self):
         result = self.add(0)
         before = result.read_text()

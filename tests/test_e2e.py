@@ -182,7 +182,7 @@ class World:
         memory = (
             self.live
             / "projects"
-            / ("-" + str(self.home).strip("/").replace("/", "-"))
+            / re.sub(r"[^A-Za-z0-9]", "-", str(self.home))
             / "memory"
         )
         for folder in (

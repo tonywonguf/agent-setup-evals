@@ -153,6 +153,20 @@ class RuleA2(unittest.TestCase):
         self.assertFalse(row(res, "target: 3 or more target tasks")["ok"])
         self.assertTrue(row(self.a2(records), "target: 3 or more target tasks")["ok"])
 
+    def test_a_target_with_no_result_does_not_count(self):
+        records = quality_experiment(target_arm=1.0)
+        res = rules.a2(records, "live", "new", ["t0", "typo1", "typo2"], plan_of(records))
+        self.assertFalse(row(res, "target: 3 or more target tasks")["ok"])
+
+    def test_the_targets_and_the_other_tasks_are_from_one_period(self):
+        records = [
+            {**r, "started": 86400 * (1 if r["task"] in self.TARGETS else 6)}
+            for r in quality_experiment(target_arm=1.0)
+        ]
+        res = self.a2(records)
+        self.assertFalse(res["pass"])
+        self.assertFalse(row(res, "all tasks: valid data")["ok"])
+
     def test_the_gain_rule_of_a1_is_not_a_part_of_a2(self):
         res = self.a2(quality_experiment(target_arm=1.0))
         self.assertFalse([r for r in res["rules"] if "gain" in r["name"]])
@@ -197,6 +211,33 @@ class Judge(unittest.TestCase):
 ROSTER = ([{"id": "a"}, {"id": "b"}], {})
 
 
+class SameArms(unittest.TestCase):
+    def result(self, *stages, group="new"):
+        """`stages` has the ops of the arms of each stage, stage 2 first."""
+        metas = [
+            {"invocations": [{"arms": {n: {"ops": ops} for n, ops in arms.items()}}]}
+            for arms in stages
+        ]
+        return rules.same_arms(metas, "live", "new", group)["pass"]
+
+    def test_each_stage_has_the_same_ops(self):
+        one, other = {"live": [], "new": ["a"]}, {"live": [], "new": ["b"]}
+        self.assertTrue(self.result(one, one, one))
+        self.assertFalse(self.result(one, other, other))
+        self.assertFalse(self.result(one, one, other))
+        self.assertFalse(self.result(one, {"live": ["x"], "new": ["a"]}))
+        self.assertFalse(self.result(one, {"live": []}))
+
+    def test_a_group_has_the_ops_of_the_arm(self):
+        one = {"live": [], "new": ["a", "b"]}
+        group = {"live": [], "all": ["x", "a", "b"]}
+        self.assertTrue(self.result(one, group, group, group="all"))
+        for ops in (["x", "a"], ["a", "x", "b"], []):
+            self.assertFalse(self.result(one, {"live": [], "all": ops}, group="all"))
+        other = {"live": [], "all": ["a", "b", "y"]}
+        self.assertFalse(self.result(one, group, other, group="all"))
+
+
 class Plan(unittest.TestCase):
     def meta(self, stage="2", model="sonnet"):
         return {"stage": stage, "invocations": [{"model": model}]}
@@ -210,6 +251,10 @@ class Plan(unittest.TestCase):
 
     def test_the_right_plan(self):
         self.assertTrue(self.plan_row(self.meta(), self.slots())["ok"])
+
+    def test_an_experiment_with_a_change_of_the_setup(self):
+        meta = {**self.meta(), "setup_changed": ["hooks"]}
+        self.assertFalse(self.plan_row(meta, self.slots())["ok"])
 
     def test_an_experiment_of_a_different_stage(self):
         self.assertFalse(self.plan_row(self.meta(stage="1"), self.slots())["ok"])

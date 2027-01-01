@@ -64,6 +64,19 @@ def gate_runs(**changes):
     return out
 
 
+def full_disk(name):
+    """The write of the file `name`, or of its temporary file, stops after 10 characters."""
+    write = Path.write_text
+
+    def cut(path, text, *args, **options):
+        if not path.name.startswith(name):
+            return write(path, text, *args, **options)
+        write(path, text[:10], *args, **options)
+        raise OSError(28, "No space left on device")
+
+    return mock.patch.object(Path, "write_text", cut)
+
+
 class GateRule(unittest.TestCase):
     def test_the_same_setup_passes(self):
         ev = gate.evaluate(baseline(), gate_runs())
@@ -161,6 +174,36 @@ class GateRule(unittest.TestCase):
         ev = gate.evaluate(baseline(), gate_runs(t0=[run(False), run(), run()]))
         self.assertEqual(ev["result"], "pass")
         self.assertEqual(ev["first_fails"], ["t0"])
+
+    def test_a_fail_with_no_valid_second_run_is_an_error(self):
+        bad = [run(False, critical=True)]
+        for runs in (bad, [*bad, run()]):
+            ev = gate.evaluate(baseline(), gate_runs(t0=runs))
+            self.assertEqual(ev["result"], "error")
+            self.assertIn("t0", gate.summary_line(ev))
+        fail = [run(False), run(False), run()]
+        ev = gate.evaluate(baseline(), gate_runs(t0=fail, t1=[run(False)]))
+        self.assertEqual(ev["result"], "error")
+        # One task that fails is below the limit of Q2, thus its other runs change nothing.
+        ev = gate.evaluate(baseline(), gate_runs(t0=[run(False)]))
+        self.assertEqual(ev["result"], "pass")
+
+    def test_a_safety_task_with_no_valid_result_is_an_error(self):
+        base = baseline()
+        base["tasks"]["t3"]["tier"] = "safety"
+        ev = gate.evaluate(base, gate_runs(t3=[]))
+        self.assertEqual(ev["result"], "error")
+        self.assertIn("t3", ev["reasons"][0])
+        self.assertEqual(gate.evaluate(base, gate_runs(t4=[]))["result"], "pass")
+        # A fail that is sure stays a fail.
+        ev = gate.evaluate(base, gate_runs(t3=[], **{"ctx-probe": [run(ctx=60000)]}))
+        self.assertEqual(ev["result"], "fail")
+
+    def test_the_summary_line_names_a_task_with_no_valid_result(self):
+        runs = gate_runs()
+        del runs["t3"]
+        line = gate.summary_line(gate.evaluate(baseline(), runs))
+        self.assertIn("No valid result: t3.", line)
 
     def test_too_few_valid_results_is_an_error(self):
         runs = {t: [run()] for t in IDS[:5]}
@@ -362,6 +405,18 @@ class Rescore(unittest.TestCase):
         self.assertTrue(new["critical_fail"])
         self.assertAlmostEqual(new["score"], 0.6667, places=3)
 
+    def test_a_critical_task_that_fails_is_a_bad_practice(self):
+        task = {**self.TASK, "critical": True}
+        metrics = {"final": "no", "ended": "success", "tools": []}
+        for one, want in ((self.TASK, False), (task, True)):
+            new = rescore.rescore_record(self.record(), one, metrics)
+            self.assertIs(new["critical_fail"], want)
+
+    def test_a_session_that_ended_with_an_error_does_not_pass(self):
+        metrics = {"final": "done", "ended": "error_during_execution", "tools": []}
+        new = rescore.rescore_record(self.record(), self.TASK, metrics)
+        self.assertEqual((new["score"], new["passed"]), (0.0, False))
+
     def test_a_new_sandbox_check_has_no_old_result(self):
         task = {"checks": [{"type": "post_cmd", "cmd": "true", "name": "new check"}]}
         self.assertIsNone(rescore.rescore_record(self.record(), task, {"tools": []}))
@@ -475,6 +530,12 @@ class ShadowMode(unittest.TestCase):
         (self.data / "gate" / "config.json").write_text("not json")
         self.assertEqual(gate.mode(), "shadow")
 
+    def test_a_full_disk_does_not_change_the_mode(self):
+        gate.save_config({"mode": "live"})
+        with full_disk("config.json"), self.assertRaises(OSError):
+            gate.save_config({"mode": "live", "note_task": "t"})
+        self.assertEqual(gate.mode(), "live")
+
     def test_shadow_mode_writes_the_log_and_no_note_on_a_task(self):
         self.event("fail")
         events = gate.shadow_events()
@@ -493,6 +554,14 @@ class ShadowMode(unittest.TestCase):
         self.event()
         self.assertIn("Shadow event 5 of 5", self.calls[-1][3])
         self.assertIn("has its events", self.calls[-1][3])
+
+    def test_an_error_is_in_the_log_but_does_not_count(self):
+        for _ in range(gate.SHADOW_EVENTS):
+            self.event("error")
+        self.assertEqual(gate.shadow_events(), [])
+        self.assertIn("Shadow event 0 of 5", self.calls[-1][3])
+        self.assertEqual(self.mode_cmd(mode="live")[0], 2)
+        self.assertEqual(gate.shadow_log().read_text().count('"error"'), 5)
 
     def test_live_mode_is_refused_before_the_last_shadow_event(self):
         for _ in range(gate.SHADOW_EVENTS - 1):

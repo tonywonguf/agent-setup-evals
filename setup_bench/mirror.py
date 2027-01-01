@@ -1,7 +1,8 @@
 """Make a config folder (a "template") for one arm from the live Claude Code setup.
 
 An arm is a JSON object: {"name": ..., "base": "live" or "vanilla", "ops": [...]}.
-The base "live" copies the live setup. The base "vanilla" is Claude Code with no additions.
+The base "live" copies the live setup. The base "vanilla" is Claude Code with no additions, and
+its only op is "env".
 Each op changes one part of the copy. The live setup is only read.
 
 Ops:
@@ -14,7 +15,7 @@ Ops:
   {"op": "settings_drop_hooks", "command_regex": P}         remove the hooks that match P
   {"op": "settings_sub_hook", "command_regex": P, "command": C}
   {"op": "plugin_disable", "names": [...]}
-  {"op": "skills_hide", "names": [...]}                     ["*"] hides all the skills
+  {"op": "skills_hide", "names": [...]}                     ["*"] hides all, but not those of plugins
   {"op": "unlink", "names": ["agents"]}                     do not copy these config folders
   {"op": "memory_off"}                                      do not copy the memory folder
   {"op": "memory_file", "rel": "MEMORY.md", "from": "arms/files/x.md"}   replace a memory file
@@ -45,12 +46,38 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 
 from . import paths
 
-LINK_DIRS = ("agents", "hooks", "commands", "output-styles")
+LINK_DIRS = ("agents", "hooks", "commands", "output-styles", "rules")
 PLUGIN_LINKS = ("cache", "marketplaces", "data", "store", "synced")
+# State of Claude Code in the config folder. Names that start with a point are also private.
+PRIVATE = {
+    "backups",
+    "cache",
+    "daemon",
+    "debug",
+    "downloads",
+    "file-history",
+    "history.jsonl",
+    "ide",
+    "jobs",
+    "logs",
+    "plans",
+    "projects",
+    "session-env",
+    "sessions",
+    "settings.local.json",
+    "shell-snapshots",
+    "statsig",
+    "tasks",
+    "telemetry",
+    "todos",
+    "uploads",
+    "worktrees",
+}
 OPS = {
     "claude_md_insert",
     "claude_md_sub",
@@ -87,7 +114,10 @@ def load_arm(name: str) -> dict:
         p = paths.ARMS / f"{name}.json"
     if not p.is_file():
         raise ArmError(f"no arm file for '{name}'. Put it in {paths.ARMS}.")
-    arm = json.loads(p.read_text())
+    try:
+        arm = json.loads(p.read_text())
+    except ValueError as e:
+        raise ArmError(f"{p}: {e}") from e
     arm.setdefault("name", p.stem)
     arm.setdefault("base", "live")
     arm.setdefault("ops", [])
@@ -135,6 +165,61 @@ def _each_hook(settings: dict):
         for group in groups:
             for i, hook in enumerate(list(group.get("hooks") or [])):
                 yield event, group, i, hook
+
+
+# The target of `>`, `>>` or `tee`, but not of `->` and `=>`.
+WRITTEN = re.compile(r"(?:(?<![-=>])>>?\s*|\btee\s+(?:-\S+\s+)*)([^\s;|&]+)")
+IMPORT = re.compile(r"(?<!\S)@((?:~/|/|\.\.?/)?[\w.][\w./+-]*)")
+
+
+def _config_name() -> re.Pattern:
+    """Give the pattern of a path in the config folder."""
+    homes = "|".join(re.escape(h) for h in ("~", "$HOME", "${HOME}", str(paths.HOME)))
+    live = str(paths.LIVE)
+    roots = ("$CLAUDE_CONFIG_DIR", "${CLAUDE_CONFIG_DIR}", paths.SB_CONFIG, live)
+    config = "|".join(re.escape(r) for r in roots)
+    return re.compile(rf'(?:(?:{homes})"?/\.claude|{config})"?/([\w./+-]+)')
+
+
+def written_paths(settings: dict) -> set:
+    """Give the files of the config folder that a hook command writes. They are not a part
+    of the setup."""
+    return {
+        os.path.normpath(paths.LIVE / rel)
+        for *_, hook in _each_hook(settings)
+        for target in WRITTEN.findall(hook.get("command", ""))
+        for rel in _config_name().findall(target)
+    }
+
+
+def named_paths(settings: dict, md: str) -> list:
+    """Give the paths of the config folder that a hook command or an import of CLAUDE.md names.
+
+    The paths are relative to the config folder. Each of them is in the live setup.
+    """
+    live = paths.LIVE
+    found = {
+        os.path.normpath(live / rel)
+        for *_, hook in _each_hook(settings)
+        for rel in _config_name().findall(hook.get("command", ""))
+    } - written_paths(settings)
+    todo = [(live, md)]
+    while todo:
+        folder, text = todo.pop()
+        for name in IMPORT.findall(text):
+            f = paths.HOME / name[2:] if name.startswith("~/") else folder / name
+            f = Path(os.path.normpath(str(f).rstrip(".")))
+            if str(f) not in found and live in f.parents and f.is_file():
+                todo.append((f.parent, f.read_text(errors="replace")))
+                found.add(str(f))
+    inside = (Path(f) for f in found if live in Path(f).parents)
+    return sorted(f.relative_to(live) for f in inside if f.exists())
+
+
+def is_private(rel: Path) -> bool:
+    """Give True if the path is login data, a log or state of Claude Code, not the setup."""
+    top = rel.parts[0]
+    return top in PRIVATE or top.startswith(".") or rel.suffix in (".log", ".jsonl")
 
 
 def apply_settings_ops(settings: dict, ops: list, config_path: str) -> dict:
@@ -387,10 +472,15 @@ def build_template(
         "sha": {},
         "sizes": {},
     }
-    live_settings = json.loads((live / "settings.json").read_text())
+    live_file = live / "settings.json"
+    live_settings = json.loads(live_file.read_text()) if live_file.is_file() else {}
     manifest["path_env"] = (live_settings.get("env") or {}).get("PATH", "")
 
     if base == "vanilla":
+        if other := sorted({op["op"] for op in ops} - {"env"}):
+            raise ArmError(
+                f"arm '{arm['name']}': an arm with the base 'vanilla' can have only the op 'env', not {', '.join(other)}"
+            )
         (out / "settings.json").write_text("{}\n")
         manifest["identity"] = arm_identity(arm, [])
         (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
@@ -419,6 +509,10 @@ def build_template(
             (out / d).symlink_to(live / d)
     if (live / "keybindings.json").is_file():
         shutil.copy2(live / "keybindings.json", out / "keybindings.json")
+    # CLAUDE.md can import the other texts of this folder.
+    for f in live.glob("*.md"):
+        if f.name != "CLAUDE.md" and f.is_file():
+            shutil.copy2(f, out / f.name)
 
     hidden = {n for op in ops if op["op"] == "skills_hide" for n in op["names"]}
     skills = live / "skills"
@@ -506,6 +600,23 @@ def build_template(
                 (paths.REPO / op["from"]).read_text().replace("{CONFIG}", config_path)
             )
             dst.chmod(int(op.get("mode", "644"), 8))
+
+    named = named_paths(settings, md)
+    for name in {rel.parts[0] for rel in named if not is_private(rel)} - unlinked:
+        if not (out / name).exists():
+            (out / name).symlink_to(live / name)
+        elif name in ("skills", "plugins"):
+            continue  # The arm can hide a part of these two.
+        elif (live / name).is_dir() and not (out / name).is_symlink():
+            # The arm has its own file in this folder. The other files are those of the setup.
+            for entry in (live / name).iterdir():
+                if not (out / name / entry.name).exists():
+                    (out / name / entry.name).symlink_to(entry)
+    if absent := [str(rel) for rel in named if not (out / rel).exists()]:
+        print(
+            f"warning: a hook or an import of the arm '{arm['name']}' names files that are not in the sandbox: {', '.join(absent)}",
+            file=sys.stderr,
+        )
 
     # An arm can set the budget of the skill list. Then the value is in the ops of the arm.
     stable = json.dumps(stable_settings(settings), sort_keys=True)

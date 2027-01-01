@@ -7,7 +7,8 @@ An experiment is a folder in DATA/exp/NAME:
   log.txt                        one line for each run
 A second start of the same experiment continues it: a run that has a result is not done again.
 All the results of an experiment come from one setup. A start with a different model, a different
-live setup or a different arm is an error.
+live setup, a different arm or a changed task is an error, and also a change of the linked folders
+during a job.
 The arm order changes with each task and each repeat, so that a slow change of the computer
 or of the API has the same effect on each arm.
 """
@@ -17,6 +18,7 @@ import fcntl
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -24,7 +26,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import checks, mirror, paths, sandbox, stream, swe, tasks
+from . import checks, mirror, paths, sandbox, stream, swe, tasks, watch
 
 MIN_MEM_MB = int(os.environ.get("SETUP_BENCH_MIN_MEM_MB", "3500"))
 MIN_SWAP_MB = int(os.environ.get("SETUP_BENCH_MIN_SWAP_MB", "2048"))
@@ -45,10 +47,19 @@ INFRA_TEXT = (
     "connection error",
     "internal server error",
 )
+# The session used all its context. This can be an effect of the setup.
+TOO_LONG = ("prompt is too long", "autocompact is thrashing")
+PLAN_LIMIT = re.compile(
+    r"usage limit|hit your [\w ]*limit|(hour|weekly) limit reached", re.IGNORECASE
+)
 
 
 class StopJob(RuntimeError):
     """The job must stop, for example because the weekly plan usage is too high."""
+
+
+class SetupChanged(tasks.TaskError):
+    """The live setup changed, so the runs are not from one setup."""
 
 
 _log_lock = threading.Lock()
@@ -76,8 +87,10 @@ def guard_reason() -> str:
             info[key] = int(rest.split()[0]) // 1024
     if info.get("MemAvailable", 1 << 30) < MIN_MEM_MB:
         return f"available memory {info['MemAvailable']} MB (limit {MIN_MEM_MB} MB)"
-    if info.get("SwapTotal", 0) and info.get("SwapFree", 1 << 30) < MIN_SWAP_MB:
-        return f"free swap {info['SwapFree']} MB (limit {MIN_SWAP_MB} MB)"
+    # A small swap file can never have MIN_SWAP_MB free.
+    min_swap = min(MIN_SWAP_MB, info.get("SwapTotal", 0) // 2)
+    if info.get("SwapFree", 1 << 30) < min_swap:
+        return f"free swap {info['SwapFree']} MB (limit {min_swap} MB)"
     try:
         some = Path("/proc/pressure/memory").read_text().splitlines()[0]
         psi = float(some.split("avg10=")[1].split()[0])
@@ -142,19 +155,25 @@ def is_infra_error(metrics: dict, res: dict) -> str:
         )
     if metrics["calls"] == 0:
         return "no model call: " + (metrics["final"] or "")[:200]
-    final = (metrics["final"] or "").lower()
+    # The last text of the model can have the same words.
+    service = metrics["service_text"].lower()
+    # Only the last text says how the session ended.
+    if any(t in service.rpartition("\n")[2] for t in TOO_LONG):
+        return ""
     if (
         not metrics["ok"]
         and metrics["ended"] != "error_max_turns"
-        and any(t in final for t in INFRA_TEXT)
+        # "success" with an error flag is an error of the service.
+        and (metrics["ended"] == "success" or any(t in service for t in INFRA_TEXT))
     ):
-        return "API problem: " + final[:200]
+        return "API problem: " + (service or metrics["final"] or "")[:200]
     return ""
 
 
 def compact(metrics: dict) -> dict:
     """Give the metrics without the long parts."""
-    out = {k: v for k, v in metrics.items() if k not in ("tools", "texts")}
+    long = ("tools", "texts", "service_text")
+    out = {k: v for k, v in metrics.items() if k not in long}
     out["final"] = (metrics["final"] or "")[:6000]
     names: dict = {}
     for t in metrics["tools"]:
@@ -294,8 +313,9 @@ def run_one(
                 scored = swe.finish(ctx, exp / "swe" / task["id"] / arm / f"r{rep}")
             elif not infra:
                 scored = checks.score(task, metrics, shims, post)
+                fault = fault or checks.session_error(metrics)
             if fault and not infra:
-                scored = checks.failed(scored, fault)
+                scored = checks.failed(scored, fault, critical=bool(task["critical"]))
         except swe.SweError as e:
             infra = str(e)
         except Exception as e:  # noqa: BLE001 - one session must not stop the full job
@@ -348,7 +368,7 @@ def run_one(
             exp,
             f"infra problem, try {attempt} of {INFRA_TRIES}: {task['id']} {arm} r{rep}: {infra}",
         )
-        if "usage limit" in infra.lower():
+        if PLAN_LIMIT.search(infra):
             raise StopJob(
                 "the plan usage limit stopped a session. Start the job again after the limit resets."
             )
@@ -378,6 +398,7 @@ def run_experiment(
     jobs: int = 1,
     first_rep: int = 0,
     fingerprint: str = "",
+    linked: dict | None = None,
     lock_wait: float = 0,
     stage: str = "",
     same_templates: bool = False,
@@ -389,18 +410,29 @@ def run_experiment(
 
     `stage` is the stage of an A/B rule (docs/RULES.md). An experiment belongs to one stage,
     so that the runs of one stage cannot count for a different stage.
+
+    `linked` has the linked parts of the live setup (watch.linked_parts) at the start.
     """
     exp = exp_dir(name)
     if (exp / "meta.json").is_file():
+        if parts := load_meta(exp).get("setup_changed"):
+            raise SetupChanged(changed_during(name, parts))
         old_stage = load_meta(exp).get("stage", "")
         if old_stage != stage:
             raise tasks.TaskError(
                 f"the experiment '{name}' belongs to stage '{old_stage or 'none'}', not to stage '{stage or 'none'}'. Use a new experiment name."
             )
+    if not arm_names:
+        raise tasks.TaskError("the job has no arm")
+    # Without this test, the recorder `claude` of the sandbox takes the place of Claude Code.
+    for program in ("bwrap", paths.CLAUDE_BIN):
+        if not shutil.which(program):
+            raise tasks.TaskError(f"the program '{program}' is not in the PATH")
     # The experiment folder is in the data folder, thus the data folder for the lock exists.
     (exp / "results").mkdir(parents=True, exist_ok=True)
     with (paths.DATA / "run.lock").open("w") as lock:
         deadline = time.time() + lock_wait
+        waited = False
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -410,7 +442,14 @@ def run_experiment(
                     raise StopJob(
                         "a different setup-bench job operates at this time. Start this job again later."
                     ) from None
+                waited = True
                 time.sleep(20)
+        if waited and linked is not None:
+            # The templates are made after the wait, so a change of a copied part is no problem.
+            if watch.linked_parts(watch.fingerprint()) != linked:
+                raise SetupChanged(
+                    "the live setup changed while the job waited for a different job. No run started. Start this job again."
+                )
         lock.write(f"{os.getpid()} {name}\n")
         lock.flush()
         if any(t["kind"] == "swe" for t in task_list):
@@ -443,11 +482,17 @@ def run_experiment(
             {a: m for a, (_d, m) in templates.items()},
             version := claude_version(),
         )
+        old_defs = meta.get("task_defs") or {}
+        defs = {t["id"]: tasks.definition(t, fixtures) for t in task_list}
+        changed += [
+            f"the task '{t}'" for t in defs if old_defs.get(t, defs[t]) != defs[t]
+        ]
         if changed:
             raise tasks.TaskError(
                 f"the experiment '{name}' cannot continue, because this is different from its first start: {', '.join(changed)}. Its results are for the earlier setup. Use a new experiment name."
             )
         meta["stage"] = stage
+        meta["task_defs"] = {**old_defs, **defs}
         meta["invocations"].append(
             {
                 "time": round(time.time()),
@@ -464,7 +509,7 @@ def run_experiment(
                 "bench_commit": bench_commit(),
             }
         )
-        meta_file.write_text(json.dumps(meta, indent=1) + "\n")
+        paths.save_json(meta_file, meta)
 
         todo = []
         for rep in range(first_rep, first_rep + repeats):
@@ -487,27 +532,55 @@ def run_experiment(
             tdir, manifest = templates[arm]
             run_one(exp, task, arm, tdir, manifest, rep, fixtures, model)
 
-        if jobs <= 1:
-            for item in todo:
-                work(item)
-        else:
-            stop = threading.Event()
+        def changed_parts() -> list:
+            """Give the linked parts that changed since the start, and record them."""
+            if linked is None or not uses_live(
+                {a: m for a, (_d, m) in templates.items()}
+            ):
+                return []
+            now = watch.linked_parts(watch.fingerprint())
+            parts = sorted(
+                k for k in now.keys() | linked if now.get(k) != linked.get(k)
+            )
+            if parts:
+                paths.save_json(meta_file, {**meta, "setup_changed": parts})
+            return parts
 
-            def guarded(item: tuple) -> None:
-                if stop.is_set():
-                    return
-                try:
+        try:
+            if jobs <= 1:
+                for item in todo:
                     work(item)
-                except StopJob as e:
-                    stop.set()
-                    errors.append(e)
+            else:
+                stop = threading.Event()
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-                list(pool.map(guarded, todo))
-            if errors:
-                raise errors[0]
+                def guarded(item: tuple) -> None:
+                    if stop.is_set():
+                        return
+                    try:
+                        work(item)
+                    except StopJob as e:
+                        stop.set()
+                        errors.append(e)
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+                    list(pool.map(guarded, todo))
+                if errors:
+                    raise errors[0]
+        except BaseException:
+            # Also a job that stops early can have runs from two setups.
+            try:
+                changed_parts()
+            except (OSError, subprocess.SubprocessError) as e:
+                log(exp, f"no check of the setup after the stop: {e}")
+            raise
+        if parts := changed_parts():
+            raise SetupChanged(changed_during(name, parts))
         log(exp, "done")
     return exp
+
+
+def changed_during(name: str, parts: list) -> str:
+    return f"the live setup changed during the runs of '{name}' ({', '.join(parts)}). Its results are not from one setup. Use a new experiment name."
 
 
 def uses_live(arms: dict) -> bool:

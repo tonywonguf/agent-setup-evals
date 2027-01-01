@@ -1,5 +1,7 @@
 """Tests for the exact values of the copy of the live setup that an arm gets."""
 
+import contextlib
+import io
 import json
 import os
 import stat
@@ -267,6 +269,13 @@ class UserFile(Home):
         self.assertEqual(self.user_file(out), {"theme": "dark"})
         self.assertEqual(manifest["user_mcp_servers"], ["browser", "zeta"])
 
+    def test_a_vanilla_arm_with_an_op_that_does_nothing_is_an_error(self):
+        env = {"op": "env", "value": {"A": "1"}}
+        _out, manifest = self.build([env], base="vanilla")
+        self.assertEqual(manifest["env"], {"A": "1"})
+        with self.assertRaisesRegex(mirror.ArmError, "'vanilla'.*settings_merge"):
+            self.build([env, {"op": "settings_merge", "value": {}}], base="vanilla")
+
     def test_only_the_owner_can_read_the_user_file(self):
         out, _manifest = self.build()
         self.assertEqual(mode(out / ".claude.json"), 0o600)
@@ -483,6 +492,84 @@ class Folders(Home):
         for d in ("hooks", "output-styles"):
             self.assertFalse((out / d).is_symlink())
         self.assertEqual(os.readlink(out / "skills"), str(self.live / "skills"))
+
+    def test_the_template_has_the_other_instruction_files(self):
+        (self.live / "rules").mkdir()
+        (self.live / "TOOLS.md").write_text("Use rg.\n")
+        out, _manifest = self.build()
+        self.assertEqual(os.readlink(out / "rules"), str(self.live / "rules"))
+        self.assertEqual((out / "TOOLS.md").read_text(), "Use rg.\n")
+
+    def named(self, *commands, md="", ops=()):
+        """Make the template of a setup with these hook commands. Give it and its warning."""
+        hooks = [{"hooks": [{"type": "command", "command": c} for c in commands]}]
+        settings = {"hooks": {"PreToolUse": hooks}}
+        (self.live / "settings.json").write_text(json.dumps(settings))
+        (self.live / "CLAUDE.md").write_text(md)
+        err = io.StringIO()
+        with (
+            mock.patch.object(paths, "HOME", self.live.parent),
+            contextlib.redirect_stderr(err),
+        ):
+            out, _manifest = self.build(ops)
+        return out, err.getvalue()
+
+    def test_a_folder_that_a_hook_or_an_import_names_is_a_link(self):
+        for name in ("scripts/a.sh", "lib/b.py", "bin/c", "docs/d.md", "more/e.md"):
+            f = self.live / name
+            f.parent.mkdir()
+            f.write_text("@../more/e.md\n")
+        (self.live / "one.sh").write_text("x")
+        (self.live / "unused").mkdir()
+        out, warning = self.named(
+            'bash ~/.claude/scripts/a.sh && "$HOME"/.claude/one.sh',
+            f"python3 '{self.live}/lib/b.py'",
+            "${CLAUDE_CONFIG_DIR}/bin/c ~/.claude/gone.sh",
+            md="Read @docs/d.md. Mail a@b.de and ask @someone.\n",
+        )
+        self.assertEqual(warning, "")
+        for name in ("scripts", "lib", "bin", "docs", "more", "one.sh"):
+            self.assertEqual(os.readlink(out / name), str(self.live / name), name)
+        self.assertFalse((out / "unused").exists())
+
+    def test_an_arm_with_its_own_file_keeps_the_other_files_of_the_folder(self):
+        scripts = self.live / "scripts"
+        scripts.mkdir()
+        for name in ("guard.sh", "one.sh"):
+            (scripts / name).write_text("live")
+        (self.files / "one.sh").write_text("arm")
+        op = {"op": "file", "rel": "scripts/one.sh", "from": "arms/files/one.sh"}
+        out, warning = self.named("bash ~/.claude/scripts/guard.sh", ops=[op])
+        self.assertEqual(warning, "")
+        self.assertEqual(
+            os.readlink(out / "scripts" / "guard.sh"), str(scripts / "guard.sh")
+        )
+        self.assertEqual((out / "scripts" / "one.sh").read_text(), "arm")
+        self.assertEqual((scripts / "one.sh").read_text(), "live")
+
+    def test_private_state_is_not_in_the_template_and_gives_a_warning(self):
+        (self.live / "sessions").mkdir()
+        (self.live / "sessions" / "s.sh").write_text("x")
+        out, warning = self.named(
+            "cat ~/.claude/.credentials.json ~/.claude/projects/-home/memory/a.md",
+            "bash ~/.claude/sessions/s.sh",
+        )
+        self.assertFalse((out / ".credentials.json").exists())
+        self.assertFalse((out / "projects" / "-home").exists())
+        self.assertFalse((out / "sessions").exists())
+        for name in (
+            ".credentials.json",
+            "projects/-home/memory/a.md",
+            "sessions/s.sh",
+        ):
+            self.assertIn(name, warning)
+
+    def test_a_setup_with_no_settings_file_has_empty_settings(self):
+        (self.live / "settings.json").unlink()
+        for base in ("live", "vanilla"):
+            out, manifest = self.build(base=base)
+            self.assertEqual(json.loads((out / "settings.json").read_text()), {})
+            self.assertEqual(manifest["path_env"], "")
 
 
 class Memory(Home):

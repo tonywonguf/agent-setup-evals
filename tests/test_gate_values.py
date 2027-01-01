@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from setup_bench import gate, paths, runner, tasks, watch
-from tests.test_gate import IDS, baseline, gate_runs, result_record, run
+from tests.test_gate import IDS, baseline, full_disk, gate_runs, result_record, run
 
 STAMP = "20261127-230000"
 LIVE = {"hash": "h-live", "parts": {"skills": "s1"}, "lines": {}}
@@ -143,7 +143,7 @@ class MakeBaselineValues(unittest.TestCase):
         {},
     )
 
-    def make(self, records):
+    def make(self, records, meta=None):
         """Make a baseline from the records. Give the baseline and the stand-in of tasks.load."""
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -151,7 +151,18 @@ class MakeBaselineValues(unittest.TestCase):
             mock.patch.object(tasks, "load", return_value=self.GATE) as load,
         ):
             write_results(Path(tmp), "b", records)
+            if meta:
+                paths.save_json(runner.exp_dir("b") / "meta.json", meta)
             return gate.make_baseline("b"), load
+
+    def test_the_baseline_has_the_definitions_of_the_tasks(self):
+        defs = {"a": {"run": "1", "checks": "2"}}
+        base, _load = self.make(base_records(), {"task_defs": defs})
+        self.assertEqual(base["task_defs"], defs)
+
+    def test_an_experiment_with_a_change_of_the_setup_gives_no_baseline(self):
+        with self.assertRaisesRegex(tasks.TaskError, "the live setup changed"):
+            self.make(base_records(), {"setup_changed": ["hooks"]})
 
     def test_the_fast_tier_is_the_list_of_the_gate_tasks(self):
         _base, load = self.make(base_records())
@@ -572,6 +583,7 @@ class RunGate(GateHarness):
                     "model": "sonnet",
                     "jobs": 1,
                     "fingerprint": "content-h-live",
+                    "linked": {},
                     "lock_wait": 0,
                 }
             ],
@@ -617,8 +629,31 @@ class RunGate(GateHarness):
         self.assertEqual(self.marked, [LIVE])
         self.assertEqual(self.notes, [])
 
+    def test_a_task_that_changed_after_the_baseline_is_an_error(self):
+        base = json.loads(gate.baseline_file().read_text())
+        defs = {t["id"]: tasks.definition(t, {}) for t in self.TASKS}
+        paths.save_json(gate.baseline_file(), {**base, "task_defs": defs})
+        self.assertEqual(self.do(gate.run_gate, note=False)[0], 0)
+        self.bench.calls.clear()
+        defs["b"] = {**defs["b"], "checks": "other"}
+        paths.save_json(gate.baseline_file(), {**base, "task_defs": defs})
+        code, out, _err = self.do(gate.run_gate, note=False)
+        self.assertEqual(code, 2)
+        self.assertIn("changed after the baseline: b", out)
+        self.assertEqual(self.bench.calls, [])
+
+    def test_a_setup_that_changed_during_the_gate_gets_a_record(self):
+        error = runner.SetupChanged("the setup changed: hooks")
+        with mock.patch.object(gate.runner, "run_experiment", side_effect=error):
+            code, out, _err = self.do(gate.run_gate, note=False)
+        self.assertEqual(code, 2)
+        self.assertIn("Gate ERROR: the setup changed: hooks", out)
+        latest = json.loads((gate.gate_dir() / "latest.json").read_text())
+        self.assertEqual(latest["result"], "error")
+        self.assertEqual(self.marked, [])
+
     def test_the_options_go_to_the_runner_and_to_the_record(self):
-        given = {"hash": "h-given", "parts": {"hooks": "h1"}}
+        given = {"hash": "h-given", "parts": {"hooks": "h1"}, "lines": {}}
         code, out, _err = self.do(
             gate.run_gate,
             note=False,
@@ -657,6 +692,7 @@ class RunGate(GateHarness):
                 "model": "sonnet",
                 "jobs": 2,
                 "fingerprint": "content-h-live",
+                "linked": {},
                 "lock_wait": 30,
                 "same_templates": True,
             },
@@ -779,6 +815,7 @@ class Commands(GateHarness):
                     "model": "opus",
                     "jobs": 2,
                     "fingerprint": "content-h-live",
+                    "linked": {},
                     "lock_wait": 9,
                 }
             ],
@@ -820,6 +857,13 @@ class Commands(GateHarness):
         self.assertEqual(self.bench.calls, [])
         base = json.loads(gate.baseline_file().read_text())
         self.assertEqual((base["exp"], base["repeats"]), ("old", 2))
+
+    def test_a_full_disk_keeps_the_old_baseline(self):
+        text = json.dumps({"created": 123, "exp": "first"})
+        gate.baseline_file().write_text(text)
+        with full_disk("baseline.json"), self.assertRaises(OSError):
+            self.baseline_cmd(exp="second")
+        self.assertEqual(gate.baseline_file().read_text(), text)
 
     def test_the_old_baseline_file_stays_with_its_time_in_the_name(self):
         gate.baseline_file().write_text(json.dumps({"created": 123, "exp": "first"}))

@@ -16,7 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from setup_bench import runner, tasks
+from setup_bench import runner, tasks, watch
+from tests.test_gate import full_disk
 from tests.test_runner import Experiment
 
 BUSY = "a different setup-bench job operates at this time. Start this job again later."
@@ -71,6 +72,7 @@ class JobCase(Experiment):
             (runner, "swe", self.harness),
             (runner, "claude_version", lambda: self.version),
             (runner, "bench_commit", lambda: "abc1234"),
+            (runner.shutil, "which", lambda name: f"/usr/bin/{name}"),
         ):
             self.enterContext(mock.patch.object(target, name, value))
 
@@ -126,6 +128,21 @@ class JobCase(Experiment):
         f = self.exp / "results" / task_id / arm / f"r{rep}.json"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"status": status}))
+
+
+class Start(JobCase):
+    def test_a_job_with_no_arm_is_an_error(self):
+        with self.assertRaisesRegex(tasks.TaskError, "no arm"):
+            self.job(arms=())
+
+    def test_a_job_needs_bwrap_and_claude(self):
+        for absent in ("bwrap", runner.paths.CLAUDE_BIN):
+            which = mock.patch.object(
+                runner.shutil, "which", lambda name, no=absent: None if name == no else name
+            )
+            with which, self.assertRaisesRegex(tasks.TaskError, f"'{absent}'"):
+                self.job()
+        self.assertEqual(self.calls, [])
 
 
 class Runs(JobCase):
@@ -218,9 +235,16 @@ class Meta(JobCase):
             "claude_version": "2.1.0 (Claude Code)",
             "bench_commit": "abc1234",
         }
+        defs = {t: tasks.definition(task(t), {}) for t in ("t1", "t2")}
         self.assertEqual(
             meta,
-            {"name": "e1", "created": 1000, "stage": "s1", "invocations": [first]},
+            {
+                "name": "e1",
+                "created": 1000,
+                "stage": "s1",
+                "task_defs": defs,
+                "invocations": [first],
+            },
         )
         self.clock = 1500.4
         meta = self.start(repeats=1, first_rep=2, fingerprint="fp1", stage="s1")
@@ -231,9 +255,16 @@ class Meta(JobCase):
                 "name": "e1",
                 "created": 1000,
                 "stage": "s1",
+                "task_defs": defs,
                 "invocations": [first, second],
             },
         )
+
+    def test_a_full_disk_keeps_the_old_meta_file(self):
+        meta = self.start()
+        with full_disk("meta.json"), self.assertRaises(OSError):
+            self.start()
+        self.assertEqual(json.loads((self.exp / "meta.json").read_text()), meta)
 
     def test_an_experiment_belongs_to_one_stage(self):
         self.start(stage="s1")
@@ -305,6 +336,16 @@ class OneSetup(JobCase):
             fingerprint="fp2",
         )
 
+    def test_a_change_of_a_task_is_an_error_that_names_the_task(self):
+        edited = [task("t1", prompt="other"), task("t2")]
+        self.refused("the task 't1'", task_list=edited)
+        # A new task can join. An old meta file has no hashes of the tasks.
+        self.job(("live", "x"), [task("t1"), task("t2")], fingerprint="fp1")
+        meta = json.loads((self.exp / "meta.json").read_text())
+        self.assertEqual(list(meta.pop("task_defs")), ["t1", "t2"])
+        (self.exp / "meta.json").write_text(json.dumps(meta))
+        self.job(("live", "x"), edited, fingerprint="fp1")
+
     def test_a_new_arm_can_join_an_experiment_with_the_same_setup(self):
         self.calls.clear()
         self.job(("live", "y"), fingerprint="fp1")
@@ -338,6 +379,52 @@ class OneSetup(JobCase):
         # An arm with no template gets one.
         self.job(("y",), fingerprint="fp1", same_templates=True)
         self.assertEqual(self.built, ["y"])
+
+
+class ChangeDuringTheJob(JobCase):
+    def change(self, **options):
+        """Do a job. At its end, the hooks of the setup have the hash `after`."""
+        after = options.pop("after")
+        with (
+            mock.patch.object(watch, "fingerprint", lambda: {}),
+            mock.patch.object(watch, "linked_parts", lambda _fp: {"hooks": after}),
+        ):
+            self.job(linked={"hooks": "before"}, **options)
+
+    def test_a_change_of_the_setup_during_the_job_is_an_error(self):
+        with self.assertRaisesRegex(
+            tasks.TaskError, r"the live setup changed during .* \(hooks\)"
+        ):
+            self.change(after="other")
+        self.assertEqual(self.calls, [("t1", "live", 0)])
+        # The runs do not come from one setup, thus the experiment has no more use.
+        with self.assertRaisesRegex(
+            tasks.TaskError, r"the live setup changed during .* \(hooks\)"
+        ):
+            self.change(after="before")
+        self.assertEqual(runner.load_meta(self.exp)["setup_changed"], ["hooks"])
+
+    def test_a_job_that_stops_early_records_the_change(self):
+        self.errors["all"] = runner.StopJob("the plan usage limit")
+        with self.assertRaisesRegex(runner.StopJob, "the plan usage limit"):
+            self.change(after="other")
+        self.assertEqual(runner.load_meta(self.exp)["setup_changed"], ["hooks"])
+
+    def test_a_change_while_the_job_waits_starts_no_run(self):
+        self.hold_lock()
+        self.free_on_sleep = True
+        with self.assertRaisesRegex(runner.SetupChanged, "while the job waited"):
+            self.change(after="other", lock_wait=100)
+        self.assertEqual(self.calls, [])
+        self.assertNotIn("setup_changed", runner.load_meta(self.exp))
+
+    def test_the_same_setup_at_the_end_is_no_error(self):
+        self.change(after="before")
+        self.assertNotIn("setup_changed", runner.load_meta(self.exp))
+
+    def test_a_vanilla_arm_has_no_part_of_the_setup(self):
+        self.base["van"] = "vanilla"
+        self.change(after="other", arms=("van",))
 
 
 class Vanilla(JobCase):

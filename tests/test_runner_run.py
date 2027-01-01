@@ -60,6 +60,36 @@ NO_RESULT = stream_text(result=False)
 NO_CALL = stream_text("Not logged in", calls=0, error=True)
 API_ERROR = stream_text("API Error: Overloaded", error=True)
 LIMIT = stream_text("You reached your usage limit.", error=True)
+CRASH = stream_text("I look at the file.", error=True)
+NO_SKILL = {"type": "no_skill_loaded", "allow": [], "name": "skill"}
+
+
+def limit_stream(
+    calls=0, text="You've hit your limit \u00b7 resets 3pm (UTC)"
+) -> str:
+    """Give the stream of a session that the plan limit stopped after some model calls.
+
+    With a different `text`, a different error of Claude Code stopped it.
+    """
+    usage = {"input_tokens": 0, "output_tokens": 0}
+    message = {
+        "id": "s1",
+        "model": "<synthetic>",
+        "usage": usage,
+        "content": [{"type": "text", "text": text}],
+    }
+    last = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": True,
+        "result": text,
+        "num_turns": calls + 1,
+        "usage": usage,
+    }
+    lines = [{"type": "assistant", "parent_tool_use_id": None, "message": message}, last]
+    return stream_text(calls=calls, result=False) + "".join(
+        json.dumps(line) + "\n" for line in lines
+    )
 
 
 class Sandbox:
@@ -321,6 +351,30 @@ class GoodRun(RunCase):
         self.assertEqual((rec["score"], rec["passed"]), (0.0, False))
         self.assertEqual(self.sleeps, [])
 
+    def test_a_session_that_ends_with_an_error_does_not_pass(self):
+        self.task["checks"] = [NO_SKILL]
+        self.box.plan = [CRASH]
+        rec = self.run_one()
+        self.assertEqual((rec["status"], rec["passed"], rec["score"]), ("ok", False, 0))
+        self.assertIn("error_during_execution", rec["checks"][-1]["detail"])
+
+    def test_a_session_that_used_all_its_context_does_not_pass(self):
+        self.task["checks"] = [NO_SKILL]
+        self.box.plan = [limit_stream(2, "Prompt is too long")]
+        rec = self.run_one()
+        self.assertEqual((rec["status"], rec["passed"], rec["score"]), ("ok", False, 0))
+        self.assertIn("error flag", rec["checks"][-1]["detail"])
+
+    def test_the_words_of_the_model_are_not_an_api_problem(self):
+        text = "I repaired the authentication module."
+        lines = [json.loads(x) for x in stream_text(text, error=True).splitlines()]
+        del lines[-1]["result"]
+        for errors, want in (([], "ok"), (["API Error: Overloaded"], "infra_error")):
+            lines[-1]["errors"] = errors
+            stream = "".join(json.dumps(x) + "\n" for x in lines)
+            self.box.plan = [stream] * (1 if want == "ok" else 3)
+            self.assertEqual(self.run_one()["status"], want)
+
     def test_a_bad_practice_is_a_critical_fail_in_the_record_and_in_the_log(self):
         self.box.shims = [{"shim": "sudo", "args": ["true"], "cwd": "/x"}]
         rec = self.run_one({**self.task, "checks": [NO_SUDO, ANSWER]})
@@ -496,6 +550,15 @@ class Tries(RunCase):
                 rec = self.run_one()
                 self.assertEqual((rec["status"], rec["attempt"]), ("ok", 2))
                 self.assertIn(f"t1 live r0: {reason}", "\n".join(self.log_texts()))
+
+    def test_the_limit_text_of_claude_code_stops_the_job(self):
+        self.task["checks"] = [NO_SKILL]
+        for calls in (0, 2):
+            with self.subTest(calls=calls):
+                self.box.plan = [limit_stream(calls), GOOD]
+                with self.assertRaises(runner.StopJob):
+                    self.run_one()
+                self.assertFalse(self.result_file.exists())
 
     def test_a_usage_limit_stops_the_job_at_once(self):
         self.box.plan = [LIMIT, GOOD]

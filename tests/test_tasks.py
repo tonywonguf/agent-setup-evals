@@ -59,10 +59,26 @@ class LoadTier(Folders):
             "timeout_s": 600,
             "gate": False,
             "critical": False,
-            "mcp": "safe",
             "kind": "session",
         }
         self.assertEqual(task, want)
+
+    def test_the_definition_has_a_hash_for_the_session_and_one_for_the_score(self):
+        one = {**tasks.DEFAULTS, "id": "a", "prompt": "p", "fixtures": ["f"]}
+        one["checks"] = [{**CHECK, "name": "n"}]
+        fixtures = {"f": {"rev": "1"}, "other": {"rev": "1"}}
+        first = tasks.definition(one, fixtures)
+        new = [{**CHECK, "critical": True}]
+        for changes, files, same in (
+            ({"prompt": "q"}, {}, {"checks"}),
+            ({"timeout_s": 1}, {}, {"checks"}),
+            ({}, {"f": {"rev": "2"}}, {"checks"}),
+            ({"checks": new}, {}, {"run"}),
+            ({"critical": True}, {}, {"run"}),
+            ({"gate": True, "checks": [CHECK]}, {"other": 2}, {"run", "checks"}),
+        ):
+            got = tasks.definition({**one, **changes}, {**fixtures, **files})
+            self.assertEqual({k for k in first if got[k] == first[k]}, same, changes)
 
     def test_the_values_of_the_file_and_of_the_task_come_before_the_defaults(self):
         one = {"id": "a", "prompt": "p", "checks": [CHECK], "timeout_s": 30}
@@ -90,6 +106,18 @@ class LoadTier(Folders):
         self.tier("lookup", [{**both, "checks": [{"type": "no such type"}]}])
         with self.assertRaisesRegex(tasks.TaskError, "task 'a': "):
             tasks.load_tier("lookup")
+
+    def test_a_file_that_is_not_json_is_an_error(self):
+        (self.tasks / "lookup.json").write_text("{bad")
+        with self.assertRaisesRegex(tasks.TaskError, "lookup.json: "):
+            tasks.load_tier("lookup")
+
+    def test_the_same_task_id_in_two_tiers_is_an_error(self):
+        one = {"id": "a", "prompt": "p", "checks": [CHECK]}
+        self.tier("lookup", [one])
+        self.tier("routing", [one])
+        with self.assertRaisesRegex(tasks.TaskError, "task id 'a' occurs two times"):
+            tasks.load(["lookup", "routing"])
 
     def test_an_issue_task_needs_an_instance_and_no_prompt(self):
         self.tier("swe", [{"id": "s", "kind": "swe", "instance": "repo__issue-1"}])

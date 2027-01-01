@@ -91,6 +91,27 @@ class Command(SandboxCase):
         ):
             self.assertIn(rel, sandbox.MASK_DIRS)
 
+    def test_the_mount_of_a_link_is_at_its_target(self):
+        # bwrap cannot make a mount at an absolute link.
+        ssh = self.home / "dotfiles" / "ssh"
+        ssh.mkdir(parents=True)
+        (self.home / ".ssh").symlink_to(ssh)
+        netrc = self.home / "dotfiles" / "netrc"
+        netrc.write_text("x")
+        (self.home / ".netrc").symlink_to(netrc)
+        cmd = self.cmd()
+        self.assertIn((str(ssh.resolve()),), pairs(cmd, "--tmpfs"))
+        self.assertIn(("/dev/null", str(netrc.resolve())), pairs(cmd, "--ro-bind"))
+        self.assertNotIn(str(self.home / ".ssh"), cmd)
+
+    def test_a_home_folder_that_is_a_link_hides_the_data_of_the_benchmark(self):
+        link = self.root / "link"
+        link.symlink_to(self.home)
+        with mock.patch.object(paths, "HOME", link):
+            hidden = {p[0] for p in pairs(self.cmd(), "--tmpfs")}
+        for folder in (self.data, self.cache, self.repo):
+            self.assertIn(str(folder.resolve()), hidden)
+
     def test_a_folder_that_does_not_exist_gets_no_mount(self):
         hidden = {p[0] for p in pairs(self.cmd(), "--tmpfs")}
         self.assertNotIn(str(self.home / ".ssh"), hidden)
@@ -108,6 +129,24 @@ class Command(SandboxCase):
         self.assertNotIn(("/dev/null", str(self.home / ".npmrc")), binds)
         for rel in (".claude/.credentials.json", ".claude.json", ".netrc"):
             self.assertIn(rel, sandbox.MASK_FILES)
+
+    def test_the_copies_of_the_user_file_are_not_readable_in_the_sandbox(self):
+        names = (".claude.json", ".claude.json.backup", ".claude.json.tmp.1.2")
+        for name in names:
+            (self.home / name).write_text("x")
+        (self.live / "backups").mkdir()
+        binds = pairs(self.cmd(), "--ro-bind")
+        for name in names:
+            self.assertEqual(binds.count(("/dev/null", str(self.home / name))), 1)
+        hidden = {p[0] for p in pairs(self.cmd(), "--tmpfs")}
+        self.assertIn(str(self.live / "backups"), hidden)
+
+    def test_a_temporary_copy_that_is_gone_gets_no_mount(self):
+        copy = self.home / ".claude.json.tmp.1.2"
+        copy.write_text("x")
+        with mock.patch.object(sandbox.time, "sleep", lambda _s: copy.unlink()):
+            binds = pairs(self.cmd(), "--ro-bind")
+        self.assertNotIn(("/dev/null", str(copy)), binds)
 
     def test_the_data_of_the_benchmark_is_hidden(self):
         hidden = {p[0] for p in pairs(self.cmd(), "--tmpfs")}

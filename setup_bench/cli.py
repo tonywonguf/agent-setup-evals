@@ -49,6 +49,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         for t in task_list:
             print(f"  {t['tier']:8} {t['id']}")
         return 0
+    fp = watch.fingerprint()
     exp = runner.run_experiment(
         a.exp,
         arms,
@@ -58,7 +59,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         model=model,
         jobs=a.jobs,
         first_rep=a.first_rep,
-        fingerprint=watch.setup_hash(watch.fingerprint()),
+        fingerprint=watch.setup_hash(fp),
+        linked=watch.linked_parts(fp),
         lock_wait=a.lock_wait,
         stage=a.stage,
     )
@@ -77,7 +79,13 @@ def _stage_data(name: str) -> tuple[list, dict, dict]:
     return runner.load_results(exp), plan, runner.load_meta(exp)
 
 
+def _warn_of_change(name: str, meta: dict) -> None:
+    if parts := meta.get("setup_changed"):
+        print(f"warning: {runner.changed_during(name, parts)}", file=sys.stderr)
+
+
 def cmd_report(a: argparse.Namespace) -> int:
+    _warn_of_change(a.exp, runner.load_meta(runner.exp_dir(a.exp)))
     records = runner.load_results(runner.exp_dir(a.exp))
     if not records:
         print(
@@ -120,6 +128,7 @@ def cmd_compare(a: argparse.Namespace) -> int:
     records, slots, metas = [], set(), []
     for name in names:
         recs, plan, meta = _stage_data(name)
+        _warn_of_change(name, meta)
         records += recs
         slots |= plan["slots"]
         metas.append(meta)
@@ -155,6 +164,7 @@ def cmd_decide(a: argparse.Namespace) -> int:
     """Give the final result of an A/B test from the experiments of all its stages."""
     targets = _csv(a.targets)
     results: dict = {}
+    metas: list = []
 
     group = a.arm
     if a.group:
@@ -174,6 +184,7 @@ def cmd_decide(a: argparse.Namespace) -> int:
 
     def stage(number: str, name: str, arm: str) -> list:
         records, plan, meta = _stage_data(name)
+        metas.append(meta)
         _cmp, res = rules.stage_result(
             number, a.rule, records, plan, meta, a.base, arm, targets
         )
@@ -192,6 +203,7 @@ def cmd_decide(a: argparse.Namespace) -> int:
         )
     else:
         results["Stage 4 (SWE-bench)"] = rules.no_data("no experiment (--stage4)")
+    results["All stages"] = rules.same_arms(metas, a.base, a.arm, group)
     judge = Path(a.judge) if a.judge else None
     results["Stage 5 (second judge)"] = rules.judge_verdict(
         judge.read_text(errors="replace") if judge and judge.is_file() else ""
@@ -445,7 +457,7 @@ def main(argv: list | None = None) -> int:
     except runner.StopJob as e:
         print(f"setup-bench stopped: {e}", file=sys.stderr)
         return 4
-    except (mirror.ArmError, tasks.TaskError) as e:
+    except (mirror.ArmError, tasks.TaskError, sandbox.SandboxError) as e:
         print(f"setup-bench: {e}", file=sys.stderr)
         return 2
     finally:

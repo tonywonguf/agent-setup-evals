@@ -319,6 +319,21 @@ class Watch(Case):
         # processes.
         self.assertIs(options["start_new_session"], True)
 
+    def test_no_program_outside_the_sandbox_comes_from_the_folder_of_the_recorders(self):
+        # That folder is below /tmp, thus a different user of the computer can make it.
+        self.proc = Process(self, [0.5], True)
+        inner = "/tmp/sb/shims:/usr/bin"
+        sandbox.run(
+            self.dir,
+            ["claude"],
+            env={"PATH": inner},
+            stdout=self.out,
+            stderr=self.dir / "err.txt",
+            end_check=is_result,
+        )
+        self.assertEqual(self.wrapped[0][1], ["env", f"PATH={inner}", "claude"])
+        self.assertNotIn("/tmp/sb", self.started[1]["env"]["PATH"])
+
     def test_a_command_with_no_memory_limit_has_no_scope(self):
         self.watch([0.5], memory_max=None)
         self.assertEqual(self.started[0], ["claude", "-p"])

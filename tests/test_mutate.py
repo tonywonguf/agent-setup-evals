@@ -456,6 +456,29 @@ class Commands(unittest.TestCase):
             self.assertEqual(script.read_text(), text)
             self.assertTrue(os.access(script, os.X_OK))
 
+    def test_a_full_path_does_not_change_the_working_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "repo"
+            root.mkdir()
+            file = root / "mod.py"
+            file.write_text("x = 1 < 2\n")
+            code, text = quiet_main(["--root", str(root), "gen", str(file)])
+            self.assertEqual(code, 0)
+            found = [json.loads(line) for line in text.splitlines()]
+            self.assertEqual({m["file"] for m in found}, {"mod.py"})
+            outside = Path(tmp) / "other.py"
+            outside.write_text("x = 1 < 2\n")
+            self.assertEqual(
+                quiet_main(["--root", str(root), "gen", str(outside)])[0], 2
+            )
+            copy = mutate.copy_repo(root, Path(tmp) / "copy")
+            for name in (str(file), "../repo/mod.py", "absent.py"):
+                result = mutate.test_one(
+                    {**found[0], "file": name}, root, copy, [], {}, 5
+                )
+                self.assertEqual(result["status"], "invalid", name)
+            self.assertEqual(file.read_text(), "x = 1 < 2\n")
+
     def test_a_run_stops_if_the_tests_fail_with_no_mutant(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
