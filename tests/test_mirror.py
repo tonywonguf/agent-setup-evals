@@ -223,6 +223,12 @@ class Template(unittest.TestCase):
         with self.assertRaises(mirror.ArmError):
             self.build([{"op": "skills_hide", "names": ["absent"]}])
 
+    def test_a_hidden_skill_stays_hidden_when_a_hook_names_a_skill(self):
+        (self.live / "CLAUDE.md").write_text("@skills/beta/SKILL.md\n")
+        (self.live / "skills" / "beta" / "SKILL.md").write_text("b")
+        out, _m = self.build([{"op": "skills_hide", "names": ["alpha"]}])
+        self.assertEqual([p.name for p in (out / "skills").iterdir()], ["beta"])
+
     def test_unlink_and_memory_ops(self):
         out, _m = self.build(
             [{"op": "unlink", "names": ["agents"]}, {"op": "memory_off"}]
