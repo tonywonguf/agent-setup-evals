@@ -402,35 +402,16 @@ def write_notes(ev: dict, line: str, record_file: Path) -> None:
         _notify("note", new_id, text)
 
 
-def run_gate(
-    *,
-    note: bool,
-    changes: list | None = None,
-    fingerprint: dict | None = None,
-    lock_wait: float = 0,
-    jobs: int = 1,
-    task: str = "",
-) -> int:
-    """Do the gate. Give 0 for pass, 1 for fail, 2 for an error.
-
-    `task` is a tracker task of the caller. It gets a note with the result.
-    """
-    from . import watch
-
-    if not baseline_file().is_file():
-        print("No baseline. Do 'setup-bench baseline' first.", file=sys.stderr)
-        return 2
-    base = json.loads(baseline_file().read_text())
-    all_tasks, fixtures = tasks.load(gate_only=True)
-    task_list = [t for t in all_tasks if t["id"] in base["gate"]["tasks"]]
-    # Each gate run gets its own experiment, also if two runs start in the same second.
-    stamp = "gate-" + time.strftime("%Y%m%d-%H%M%S")
-    name, count = stamp, 1
-    while runner.exp_dir(name).exists():
-        count += 1
-        name = f"{stamp}-{count}"
-    fp = fingerprint or watch.fingerprint()
-    setup = watch.setup_hash(fp)
+def _measure(
+    name: str,
+    base: dict,
+    task_list: list,
+    fixtures: dict,
+    jobs: int,
+    setup: str,
+    lock_wait: float,
+) -> dict:
+    """Do the runs of the gate. Give the valid records of each task, the first run first."""
     exp = runner.run_experiment(
         name,
         [base["arm"]],
@@ -466,6 +447,39 @@ def run_gate(
         for r in sorted(runner.load_results(exp), key=lambda r: r["rep"]):
             if r["status"] == "ok":
                 by_task.setdefault(r["task"], []).append(r)
+    return by_task
+
+
+def run_gate(
+    *,
+    note: bool,
+    changes: list | None = None,
+    fingerprint: dict | None = None,
+    lock_wait: float = 0,
+    jobs: int = 1,
+    task: str = "",
+) -> int:
+    """Do the gate. Give 0 for pass, 1 for fail, 2 for an error.
+
+    `task` is a tracker task of the caller. It gets a note with the result.
+    """
+    from . import watch
+
+    if not baseline_file().is_file():
+        print("No baseline. Do 'setup-bench baseline' first.", file=sys.stderr)
+        return 2
+    base = json.loads(baseline_file().read_text())
+    all_tasks, fixtures = tasks.load(gate_only=True)
+    task_list = [t for t in all_tasks if t["id"] in base["gate"]["tasks"]]
+    # Each gate run gets its own experiment, also if two runs start in the same second.
+    stamp = "gate-" + time.strftime("%Y%m%d-%H%M%S")
+    name, count = stamp, 1
+    while runner.exp_dir(name).exists():
+        count += 1
+        name = f"{stamp}-{count}"
+    fp = fingerprint or watch.fingerprint()
+    setup = watch.setup_hash(fp)
+    by_task = _measure(name, base, task_list, fixtures, jobs, setup, lock_wait)
     ev = evaluate(base, by_task)
     line = summary_line(ev, changes)
     record = {
