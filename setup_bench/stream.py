@@ -100,6 +100,7 @@ def _metrics(stream_text: str, fault: str = "") -> dict:
     hooks: list = []
     rate: dict = {}
     texts: list = []
+    service: list = []  # the texts that Claude Code or the API wrote, not the model
     bad_lines = 0
     # A record ends with a line feed. `splitlines` is wrong here, because it also cuts at
     # other characters (for example U+2028) that a JSON string can contain.
@@ -136,7 +137,11 @@ def _metrics(stream_text: str, fault: str = "") -> dict:
             usage = record(msg.get("usage"))
             parent = ev.get("parent_tool_use_id")
             main = not parent
-            if main and mid not in seen:
+            # Claude Code writes its own messages (for example a plan limit) as this model.
+            own = msg.get("model") == "<synthetic>"
+            if own:
+                pass
+            elif main and mid not in seen:
                 seen.add(mid)
                 if reset_next:
                     resets.add(len(calls))
@@ -161,6 +166,8 @@ def _metrics(stream_text: str, fault: str = "") -> dict:
                     )
                 elif block.get("type") == "text" and main:
                     texts.append(text(block.get("text")))
+                    if own:
+                        service.append(texts[-1])
         elif kind == "user":
             for block in record(ev.get("message")).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -184,6 +191,7 @@ def _metrics(stream_text: str, fault: str = "") -> dict:
     for sizes in sub_calls.values():
         norm_in += normalized(sizes)[0]
 
+    service += [text(result.get("result")), str(result.get("errors") or "")]
     usage = record(result.get("usage"))
     model_usage = record(result.get("modelUsage"))
     out_tok = sum(
@@ -211,6 +219,7 @@ def _metrics(stream_text: str, fault: str = "") -> dict:
         and result.get("subtype") == "success",
         "ended": text(result.get("subtype")) or "no_result",
         "final": text(result.get("result")) or (texts[-1] if texts else ""),
+        "service_text": "\n".join(t for t in dict.fromkeys(service) if t),
         "texts": texts,
         "turns": number(result.get("num_turns")),
         "calls": len(calls),

@@ -72,7 +72,8 @@ def rescore_record(record: dict, task: dict, metrics: dict) -> dict | None:
         )
     scored = checks.total(results)
     fault = next((c for c in old if c["type"] == checks.SESSION_DATA), None)
-    return checks.failed(scored, fault["detail"]) if fault else scored
+    reason = fault["detail"] if fault else checks.session_error(metrics)
+    return checks.failed(scored, reason) if reason else scored
 
 
 def rescore(exp_name: str, *, write: bool) -> dict:

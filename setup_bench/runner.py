@@ -17,6 +17,7 @@ import fcntl
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -44,6 +45,11 @@ INFRA_TEXT = (
     "credit balance",
     "connection error",
     "internal server error",
+)
+# The session used all its context. This can be an effect of the setup.
+TOO_LONG = ("prompt is too long", "autocompact is thrashing")
+PLAN_LIMIT = re.compile(
+    r"usage limit|hit your [\w ]*limit|(hour|weekly) limit reached", re.IGNORECASE
 )
 
 
@@ -144,19 +150,25 @@ def is_infra_error(metrics: dict, res: dict) -> str:
         )
     if metrics["calls"] == 0:
         return "no model call: " + (metrics["final"] or "")[:200]
-    final = (metrics["final"] or "").lower()
+    # The last text of the model can have the same words.
+    service = metrics["service_text"].lower()
+    # Only the last text says how the session ended.
+    if any(t in service.rpartition("\n")[2] for t in TOO_LONG):
+        return ""
     if (
         not metrics["ok"]
         and metrics["ended"] != "error_max_turns"
-        and any(t in final for t in INFRA_TEXT)
+        # "success" with an error flag is an error of the service.
+        and (metrics["ended"] == "success" or any(t in service for t in INFRA_TEXT))
     ):
-        return "API problem: " + final[:200]
+        return "API problem: " + (service or metrics["final"] or "")[:200]
     return ""
 
 
 def compact(metrics: dict) -> dict:
     """Give the metrics without the long parts."""
-    out = {k: v for k, v in metrics.items() if k not in ("tools", "texts")}
+    long = ("tools", "texts", "service_text")
+    out = {k: v for k, v in metrics.items() if k not in long}
     out["final"] = (metrics["final"] or "")[:6000]
     names: dict = {}
     for t in metrics["tools"]:
@@ -296,6 +308,7 @@ def run_one(
                 scored = swe.finish(ctx, exp / "swe" / task["id"] / arm / f"r{rep}")
             elif not infra:
                 scored = checks.score(task, metrics, shims, post)
+                fault = fault or checks.session_error(metrics)
             if fault and not infra:
                 scored = checks.failed(scored, fault)
         except swe.SweError as e:
@@ -350,7 +363,7 @@ def run_one(
             exp,
             f"infra problem, try {attempt} of {INFRA_TRIES}: {task['id']} {arm} r{rep}: {infra}",
         )
-        if "usage limit" in infra.lower():
+        if PLAN_LIMIT.search(infra):
             raise StopJob(
                 "the plan usage limit stopped a session. Start the job again after the limit resets."
             )

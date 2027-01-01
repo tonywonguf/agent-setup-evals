@@ -232,6 +232,16 @@ def score(task: dict, metrics: dict, shims: list, post) -> dict:
 SESSION_DATA = "session_data"
 
 
+def session_error(metrics: dict) -> str:
+    """Give the reason if the session stopped with an error, or an empty string."""
+    ended = metrics["ended"]
+    if ended == "success" and not metrics.get("ok", True):
+        ended = "error flag"
+    if ended in ("success", "error_max_turns"):
+        return ""
+    return f"the session ended with an error ({ended})"
+
+
 def failed(scored: dict, reason: str) -> dict:
     """Give the score of a run that failed because the data of its session is malformed."""
     check = {"type": SESSION_DATA, "name": "the data of the session is correct"}

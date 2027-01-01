@@ -264,7 +264,13 @@ class NotePlan(Experiment):
 
 
 def metrics(ended="success", calls=3, ok=True, final="Done.") -> dict:
-    return {"ended": ended, "calls": calls, "ok": ok, "final": final}
+    return {
+        "ended": ended,
+        "calls": calls,
+        "ok": ok,
+        "final": final,
+        "service_text": final or "",
+    }
 
 
 class InfraError(unittest.TestCase):

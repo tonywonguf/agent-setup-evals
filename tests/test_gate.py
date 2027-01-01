@@ -375,6 +375,11 @@ class Rescore(unittest.TestCase):
         self.assertTrue(new["critical_fail"])
         self.assertAlmostEqual(new["score"], 0.6667, places=3)
 
+    def test_a_session_that_ended_with_an_error_does_not_pass(self):
+        metrics = {"final": "done", "ended": "error_during_execution", "tools": []}
+        new = rescore.rescore_record(self.record(), self.TASK, metrics)
+        self.assertEqual((new["score"], new["passed"]), (0.0, False))
+
     def test_a_new_sandbox_check_has_no_old_result(self):
         task = {"checks": [{"type": "post_cmd", "cmd": "true", "name": "new check"}]}
         self.assertIsNone(rescore.rescore_record(self.record(), task, {"tools": []}))

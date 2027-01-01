@@ -153,6 +153,7 @@ class Values(unittest.TestCase):
             "ok": False,
             "ended": "no_result",
             "final": "",
+            "service_text": "",
             "turns": 0,
             "calls": 0,
             "wall_s": 0.0,
@@ -199,7 +200,21 @@ class Values(unittest.TestCase):
 
     def test_the_text_of_the_result_line_is_the_last_message(self):
         result = {"type": "result", "subtype": "success", "result": "the result text"}
-        self.assertEqual(self.parse([*FULL[:-1], result])["final"], "the result text")
+        m = self.parse([*FULL[:-1], result])
+        self.assertEqual((m["final"], m["service_text"]), ("the result text",) * 2)
+
+    def test_the_text_of_the_service_has_no_words_of_the_model(self):
+        own = {
+            "type": "assistant",
+            "message": {
+                "id": "s",
+                "model": "<synthetic>",
+                "content": [{"type": "text", "text": "own message"}],
+            },
+        }
+        result = {"type": "result", "subtype": "error", "errors": ["one", 2]}
+        m = self.parse([*FULL[:-1], own, result])
+        self.assertEqual(m["service_text"], "own message\n['one', 2]")
 
 
 class Malformed(unittest.TestCase):
