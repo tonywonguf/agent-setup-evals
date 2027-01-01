@@ -319,7 +319,7 @@ def verdict(cmp: dict, rule: dict | None = None) -> dict:
         if not r["quality_tasks"]:
             continue
         floor = rule["overall_floor"] if n == "all" else rule["tier_floor"]
-        if r["score"]["mean"] < floor:
+        if r["score"]["mean"] < floor - stats.ROUNDING:
             floors.append(f"{n} {r['score']['mean']:+.3f} (floor {floor:+.2f})")
     rows.append(
         {

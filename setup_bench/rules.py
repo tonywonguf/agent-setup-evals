@@ -7,7 +7,7 @@ Do not change a number after a run to get a different result.
 
 import re
 
-from . import report, tasks
+from . import report, stats, tasks
 
 # The runs that each stage needs. `setup-bench run --stage N` makes these runs, and
 # `setup-bench compare` refuses a verdict for an experiment with a different plan.
@@ -93,7 +93,7 @@ def _floors(cmp: dict, overall: float, tier: float) -> list:
         if not r["quality_tasks"]:
             continue
         floor = overall if name == "all" else tier
-        if r["score"]["mean"] < floor:
+        if r["score"]["mean"] < floor - stats.ROUNDING:
             out.append(f"{name} {r['score']['mean']:+.3f} (floor {floor:+.2f})")
     return out
 
@@ -143,7 +143,7 @@ def stage3(cmp: dict, rule: str = "A1") -> dict:
         [
             _row(
                 "quality: score difference not below the floor",
-                allrow["score"]["mean"] >= STAGE3["floor"],
+                allrow["score"]["mean"] >= STAGE3["floor"] - stats.ROUNDING,
                 f"all {allrow['score']['mean']:+.3f} (floor {STAGE3['floor']:+.2f})",
             ),
             _row(
@@ -209,8 +209,8 @@ def a2(
     rows = [
         _row(
             f"target: {A2['min_targets']} or more target tasks",
-            len(set(targets)) >= A2["min_targets"],
-            f"{len(set(targets))} target tasks",
+            t_all["quality_tasks"] >= A2["min_targets"],
+            f"{t_all['quality_tasks']} target tasks",
         ),
         {**report.valid_row(target), "name": "target: valid data"},
         _row(
@@ -225,6 +225,7 @@ def a2(
         for r in report.verdict(other)["rules"]
         if not r["name"].startswith("gain")
     ]
+    rows.append({**report.valid_row(everything), "name": "all tasks: valid data"})
     tok = e_all["norm_tok"]["ratio"]
     rows.append(
         _row(
@@ -234,6 +235,35 @@ def a2(
         )
     )
     return _result(rows)
+
+
+def same_arms(metas: list, base: str, arm: str, group: str) -> dict:
+    """Give the result for the arms of an A/B test: each stage tested the same changes.
+
+    `metas` has the meta.json of each stage, stage 2 first. The later stages test the arm
+    `group`, which is `arm` itself or has the ops of `arm` in one piece.
+    """
+
+    def ops(meta: dict, name: str) -> list | None:
+        found = [inv["arms"].get(name) for inv in meta.get("invocations") or []]
+        return next((a.get("ops") for a in reversed(found) if a), None)
+
+    own, late = ops(metas[0], arm), [ops(m, group) for m in metas[1:]]
+    bad = []
+    if own is None or late[0] is None:
+        bad.append("no record of the ops")
+    else:
+        size = len(own)
+        parts = [late[0][i : i + size] for i in range(len(late[0]) - size + 1)]
+        same = late[0] == own if arm == group else own in parts
+        if not same:
+            bad.append(f"the ops of '{arm}' are not the same in stage 2 and stage 3")
+    if any(x != late[0] for x in late):
+        bad.append(f"the ops of '{group}' are not the same in stage 3 and stage 4")
+    if any(ops(m, base) != ops(metas[0], base) for m in metas):
+        bad.append(f"the ops of the base '{base}' are not the same in all stages")
+    name = "arms: each stage tested the same changes"
+    return _result([_row(name, not bad, "; ".join(bad) or "the same ops")])
 
 
 def style_stage(summary: dict, base: str, arm: str) -> dict:
@@ -248,36 +278,36 @@ def style_stage(summary: dict, base: str, arm: str) -> dict:
             f"base {b['reply_mean']:.3f}, arm {a['reply_mean']:.3f} (margin {STYLE['reply_margin']:.2f})",
         )
     ]
+    name = "documents: hits for each document"
     if b["docs"] and a["docs"]:
         rows.append(
             _row(
-                "documents: hits for each document",
+                name,
                 a["doc_mean"] <= b["doc_mean"] + STYLE["doc_margin"],
                 f"base {b['doc_mean']:.2f}, arm {a['doc_mean']:.2f} (margin {STYLE['doc_margin']:.2f})",
             )
         )
+    elif b["docs"] or a["docs"]:
+        rows.append(_row(name, False, f"documents: base {b['docs']}, arm {a['docs']}"))
     return _result(rows)
 
 
 def judge_verdict(text: str) -> dict:
     """Stage 5: read the verdict of the second judge from its answer.
 
-    The answer must have one line of the form `VERDICT: agree`. Each other verdict, and an
-    answer with no such line or with more than one verdict, stops the change.
+    The answer must have exactly one line that starts with `VERDICT:`, and its only other word
+    is `agree`. Each other answer stops the change.
     """
-    found = {
-        m.group(1).lower().strip()
-        for m in re.finditer(
-            r"^[\W_]*VERDICT[\W_]*:[\W_]*(agree|disagree|not sure)\b",
-            text or "",
-            re.IGNORECASE | re.MULTILINE,
-        )
-    }
+    lines = re.findall(
+        r"^[\W_]*VERDICT[\W_]*:(.*)", text or "", re.IGNORECASE | re.MULTILINE
+    )
+    words = [re.sub(r"[\W_]+", " ", line).strip().lower() for line in lines]
+    found = [w if w in ("agree", "disagree", "not sure") else "not clear" for w in words]
     return _result(
         [
             _row(
                 "second judge: the verdict is `agree`",
-                found == {"agree"},
+                found == ["agree"],
                 "verdict: " + (", ".join(sorted(found)) or "no verdict line"),
             )
         ]

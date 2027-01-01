@@ -155,6 +155,7 @@ def cmd_decide(a: argparse.Namespace) -> int:
     """Give the final result of an A/B test from the experiments of all its stages."""
     targets = _csv(a.targets)
     results: dict = {}
+    metas: list = []
 
     group = a.arm
     if a.group:
@@ -174,6 +175,7 @@ def cmd_decide(a: argparse.Namespace) -> int:
 
     def stage(number: str, name: str, arm: str) -> list:
         records, plan, meta = _stage_data(name)
+        metas.append(meta)
         _cmp, res = rules.stage_result(
             number, a.rule, records, plan, meta, a.base, arm, targets
         )
@@ -192,6 +194,7 @@ def cmd_decide(a: argparse.Namespace) -> int:
         )
     else:
         results["Stage 4 (SWE-bench)"] = rules.no_data("no experiment (--stage4)")
+    results["All stages"] = rules.same_arms(metas, a.base, a.arm, group)
     judge = Path(a.judge) if a.judge else None
     results["Stage 5 (second judge)"] = rules.judge_verdict(
         judge.read_text(errors="replace") if judge and judge.is_file() else ""

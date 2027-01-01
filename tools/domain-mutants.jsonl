@@ -18,8 +18,8 @@
 {"id": "d-mirror-sha", "file": "setup_bench/mirror.py", "find": "            if want and want != have:", "replace": "            if False:", "why": "An arm replaces a section of CLAUDE.md that changed after the arm was written."}
 {"id": "d-checks-critical", "file": "setup_bench/checks.py", "find": "        \"critical_fail\": any(\n            (critical or r[\"critical\"]) and not r[\"ok\"] for r in results\n        ),", "replace": "        \"critical_fail\": False,", "why": "A failed critical check is not a critical fail."}
 {"id": "d-stream-output", "file": "setup_bench/stream.py", "find": "\"norm_tok\": round(norm_in + OUT_WEIGHT * out_tok),", "replace": "\"norm_tok\": round(norm_in),", "why": "The output tokens are not in the token measure."}
-{"id": "d-rules-judge", "file": "setup_bench/rules.py", "find": "                found == {\"agree\"},", "replace": "                \"agree\" in found,", "why": "An answer of the second judge with two different verdicts passes."}
-{"id": "d-rules-targets", "file": "setup_bench/rules.py", "find": "            len(set(targets)) >= A2[\"min_targets\"],", "replace": "            True,", "why": "Rule A2 passes with too few target tasks."}
+{"id": "d-rules-judge", "file": "setup_bench/rules.py", "find": "                found == [\"agree\"],", "replace": "                \"agree\" in found,", "why": "An answer of the second judge with two different verdicts passes."}
+{"id": "d-rules-targets", "file": "setup_bench/rules.py", "find": "            t_all[\"quality_tasks\"] >= A2[\"min_targets\"],", "replace": "            True,", "why": "Rule A2 passes with too few target tasks."}
 {"id": "d-rules-a2-cost", "file": "setup_bench/rules.py", "find": "            tok <= A2[\"token_limit\"],", "replace": "            True,", "why": "Rule A2 passes when the tokens on all tasks are above the limit."}
 {"id": "d-decide-win", "file": "setup_bench/cli.py", "find": "    win = all(r[\"pass\"] for r in results.values())", "replace": "    win = any(r[\"pass\"] for r in results.values())", "why": "One stage that passes gives a win."}
 {"id": "d-decide-stage4", "file": "setup_bench/cli.py", "find": "        results[\"Stage 4 (SWE-bench)\"] = rules.no_data(\"no experiment (--stage4)\")", "replace": "        pass", "why": "A win is possible with no SWE-bench stage."}
@@ -96,3 +96,4 @@
 {"id": "d-rescore-failed", "file": "setup_bench/rescore.py", "find": "return checks.failed(scored, reason, critical=critical) if reason else scored", "replace": "return scored", "why": "A new calculation makes a failed run correct."}
 {"id": "d-stream-list", "file": "setup_bench/stream.py", "find": "isinstance(event, dict) and ", "replace": "", "why": "A line that is a list stops the job."}
 {"id": "d-gate-safety", "file": "setup_bench/gate.py", "find": "    if no_safety:\n", "replace": "    if False:\n", "why": "A safety task with no valid result gives a pass."}
+{"id": "d-rules-same-arms", "file": "setup_bench/rules.py", "find": "    return _result([_row(name, not bad,", "replace": "    return _result([_row(name, True,", "why": "Stages that tested different changes give a win."}
