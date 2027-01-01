@@ -6,8 +6,8 @@ between two calls, the gate starts. The gate only reports. It does not change th
 
 The fingerprint has one part for each component: settings, CLAUDE.md, hooks, skills, the
 files of the skills, plugins, MCP servers, agents, the skill vault, the skill router, the
-memory index and the Claude Code version. The report of a gate run names the parts that
-changed.
+memory index, the files that a hook command or an import of CLAUDE.md names, and the Claude
+Code version. The report of a gate run names the parts that changed.
 
 The part `skill_files` has the content of all files of the skills, for example scripts and
 references. For many other files, the fingerprint has the time stamps, because it must be
@@ -48,8 +48,23 @@ NOT_SKILL = {
     "__pycache__",
     "node_modules",
     "venv",
+    # Claude Code writes these two into the folder of a plugin.
+    ".in_use",
+    ".orphaned_at",
 }
 
+# State that a hook writes into its own folder. It is not a part of the setup.
+STATE = re.compile(
+    "|".join(
+        filter(
+            None,
+            (
+                r"/hooks/(?:.*/)?(?:\.[^/]+|[^/]*state[^/]*\.json)$",
+                os.environ.get("SETUP_BENCH_STATE_FILES"),
+            ),
+        )
+    )
+)
 # The time and the size of a file, from _stat_lines or from the script setup-snapshot.sh.
 STAMP = re.compile(r"\d+(\.\d+)?-\d+")
 
@@ -78,6 +93,42 @@ def _hash_lines(files: list) -> list:
         except OSError:
             continue
     return out
+
+
+def _plugin_folders() -> list:
+    """Give the folder of each installed plugin."""
+    try:
+        text = (paths.LIVE / "plugins" / "installed_plugins.json").read_text()
+        plugins = dict(json.loads(text)["plugins"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    entries = [e for v in plugins.values() for e in (v if isinstance(v, list) else [v])]
+    found = {e.get("installPath") for e in entries if isinstance(e, dict)}
+    return [Path(p) for p in sorted(filter(None, found))]
+
+
+def _settings() -> dict:
+    try:
+        return json.loads((paths.LIVE / "settings.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _named() -> set:
+    """Give each folder and file of the config folder that is in the copy only because a hook
+    command or an import names it."""
+    settings = _settings()
+    md = paths.LIVE / "CLAUDE.md"
+    text = md.read_text(errors="replace") if md.is_file() else ""
+    known = (*mirror.LINK_DIRS, "skills", "plugins", "settings.json")
+    return {
+        paths.LIVE / rel.parts[0]
+        for rel in mirror.named_paths(settings, text)
+        if not mirror.is_private(rel)
+        and not STATE.search(str(paths.LIVE / rel))
+        and rel.parts[0] not in known
+        and not (len(rel.parts) == 1 and rel.suffix == ".md")
+    }
 
 
 def _skill_folders() -> list:
@@ -109,39 +160,45 @@ def hash_store() -> Path:
     return paths.DATA / "watch" / "skill-hashes.json"
 
 
-def _skill_lines() -> list:
-    """Give one line with the content hash for each file of each skill.
+def _content_lines(groups: dict) -> dict:
+    """Give one line with the content hash for each file, for each part of the fingerprint.
 
-    The watcher calls this function each 5 minutes. Thus the hash of a file stays in a store,
-    and the function reads the file again only if its size, its time or its place changed.
+    `groups` has the folders of each part. The watcher calls this function each 5 minutes.
+    Thus the hash of a file stays in a store, and the function reads the file again only if
+    its size, its time or its place changed.
     """
     try:
         store = json.loads(hash_store().read_text())
     except (OSError, ValueError):
         store = {}
     old = store if isinstance(store, dict) else {}
-    new, lines, seen = {}, [], set()
+    new: dict = {}
+    lines: dict = {part: [] for part in groups}
+    seen = set()
+    written = mirror.written_paths(_settings())
     # A change in the same moment can keep the time. The hash of a new file is not stored.
     limit = (time.time() - 2) * 1e9
-    todo = [str(folder) for folder in _skill_folders()]
-    for folder in todo:  # The loop adds the inner folders to its list.
+    todo = [(p, str(f)) for p, folders in groups.items() for f in folders if f.is_dir()]
+    for part, folder in todo:  # The loop adds the inner folders to its list.
         try:
             st = os.stat(folder)
-            if (st.st_dev, st.st_ino) in seen:
+            if (part, st.st_dev, st.st_ino) in seen:
                 # A link to a folder that has its lines already.
-                lines.append(f"{folder} {os.path.realpath(folder)}")
+                lines[part].append(f"{folder} {os.path.realpath(folder)}")
                 continue
-            seen.add((st.st_dev, st.st_ino))
+            seen.add((part, st.st_dev, st.st_ino))
             with os.scandir(folder) as entries:
                 inner = sorted(entries, key=lambda e: e.name)
         except OSError:
-            lines.append(f"{folder} no-access")
+            lines[part].append(f"{folder} no-access")
             continue
         for entry in inner:
-            if entry.name in NOT_SKILL or entry.name.endswith(".pyc"):
+            if entry.name in NOT_SKILL or entry.name.endswith((".pyc", ".log")):
+                continue
+            if STATE.search(entry.path) or entry.path in written:
                 continue
             if entry.is_dir():
-                todo.append(entry.path)
+                todo.append((part, entry.path))
             if not entry.is_file():
                 continue
             try:
@@ -156,14 +213,14 @@ def _skill_lines() -> list:
                     new[entry.path] = [state, sha]
             except OSError:
                 sha = "no-access"
-            lines.append(f"{entry.path} {sha}")
+            lines[part].append(f"{entry.path} {sha}")
     if new != old:
         f = hash_store()
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(new))
         tmp.rename(f)
-    return sorted(lines)
+    return {part: sorted(found) for part, found in lines.items() if found}
 
 
 def router_database() -> str:
@@ -200,6 +257,7 @@ def _part_of(line: str) -> str | None:
 def fingerprint() -> dict:
     """Give {"hash": H, "parts": {component: hash}, "lines": {component: [lines]}}."""
     lines: dict = {}
+    groups: dict = {}
     script = paths.LIVE / "hooks" / "setup-snapshot.sh"
     if script.is_file():
         done = subprocess.run(
@@ -220,6 +278,21 @@ def fingerprint() -> dict:
             part = _part_of(line)
             if part:
                 lines.setdefault(part, []).append(line)
+    else:
+        groups = {part: [paths.LIVE / part] for part in mirror.LINK_DIRS}
+        plugins = paths.LIVE / "plugins" / "installed_plugins.json"
+        if plugins.is_file():
+            lines["plugins"] = _hash_lines([plugins])
+    named = _named()
+    groups["rules"] = [paths.LIVE / "rules"]
+    groups["named_files"] = sorted(named)
+    groups["plugin_files"] = _plugin_folders()
+    groups["skill_files"] = _skill_folders()
+    lines |= _content_lines(groups)
+    if files := [f for f in named if f.is_file()]:
+        lines["named_files"] = lines.get("named_files", []) + _hash_lines(files)
+    if texts := [f for f in paths.LIVE.glob("*.md") if f.name != "CLAUDE.md"]:
+        lines["instructions"] = _hash_lines(texts)
     settings = paths.LIVE / "settings.json"
     if settings.is_file():
         lines["settings"] = [_sha(settings.read_text(errors="replace"))]
@@ -248,8 +321,7 @@ def fingerprint() -> dict:
     vault = paths.HOME / ".agents" / "skills"
     if vault.is_dir():
         lines["vault"] = _stat_lines(list(vault.glob("*/SKILL.md")))
-    if skill_files := _skill_lines():
-        lines["skill_files"] = skill_files
+
     router = paths.HOME / ".config" / "skill-router" / "env"
     if router.is_file():
         text = router.read_text(errors="replace")
@@ -450,6 +522,17 @@ def cmd_mode(a: argparse.Namespace) -> int:
     return 0
 
 
+def _after_baseline(fp: dict) -> bool:
+    """Give True if the setup is not the one that the baseline measured."""
+    from . import gate
+
+    try:
+        measured = json.loads(gate.baseline_file().read_text()).get("fingerprint")
+    except (OSError, ValueError):
+        return False
+    return bool(measured) and measured != setup_hash(fp)
+
+
 def cmd_watch(a: argparse.Namespace) -> int:
     from . import gate
 
@@ -459,7 +542,7 @@ def cmd_watch(a: argparse.Namespace) -> int:
     fp = fingerprint()
     now = time.time()
     last = state.get("gated") or {}
-    if not last:
+    if not last and not _after_baseline(fp):
         # First call: the setup of this moment is the reference.
         state["gated"] = fp
         state["gated_time"] = now
@@ -472,15 +555,16 @@ def cmd_watch(a: argparse.Namespace) -> int:
             save_state(state)
         print("watch: no change")
         return 0
+    changes = (
+        changed_parts(last, fp)
+        if last
+        else ["the setup is different from the baseline"]
+    )
     pending = state.get("pending") or {}
     if pending.get("hash") != fp["hash"]:
         state["pending"] = {"hash": fp["hash"], "since": now}
         save_state(state)
-        print(
-            "watch: change found: "
-            + "; ".join(changed_parts(last, fp))
-            + ". Wait for one more call."
-        )
+        print(f"watch: change found: {'; '.join(changes)}. Wait for one more call.")
         return 0
     day = time.strftime("%Y-%m-%d")
     runs = [t for t in state.get("runs", []) if t.startswith(day)]
@@ -492,7 +576,6 @@ def cmd_watch(a: argparse.Namespace) -> int:
             f"watch: change found, but {DAILY_CAP} gate runs are the limit for one day. Wait."
         )
         return 0
-    changes = changed_parts(last, fp)
     print("watch: start the gate for: " + "; ".join(changes))
     state["last_run"] = now
     state["runs"] = [*runs, time.strftime("%Y-%m-%d %H:%M:%S")]

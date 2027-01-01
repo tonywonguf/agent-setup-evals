@@ -41,3 +41,5 @@ A stand-in program replaces `claude`, so the tests use no tokens. `tools/mutate.
 - Sessions use `bypassPermissions`.
 - The SWE-bench tier needs an external runner (not included).
 - Nine tasks are too few for a real decision. Write your own.
+- Files that a hook writes do not count as a change of the setup: targets of `>`, `>>` and `tee`, and hidden files and `*state*.json` below `hooks/`. Name others with `SETUP_BENCH_STATE_FILES`, a regular expression for the path.
+- After an update of setup-bench, make a new baseline.

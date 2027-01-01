@@ -237,6 +237,114 @@ class Fingerprint(unittest.TestCase):
         )
         self.assertEqual(fp["hash"], sha(json.dumps(fp["parts"], sort_keys=True)))
 
+    def test_each_linked_file_counts_with_no_snapshot_script(self):
+        self.write(".claude/hooks/__pycache__/h.pyc", "cache")
+        files = {
+            "hooks": self.write(".claude/hooks/lib/h.sh", "one"),
+            "agents": self.write(".claude/agents/a.md", "one"),
+            "commands": self.write(".claude/commands/c.md", "one"),
+            "output-styles": self.write(".claude/output-styles/o.md", "one"),
+            "rules": self.write(".claude/rules/r.md", "one"),
+            "instructions": self.write(".claude/TOOLS.md", "one"),
+            "plugins": self.write(".claude/plugins/installed_plugins.json", "{}"),
+        }
+        first = watch.fingerprint()
+        self.assertNotIn("pycache", json.dumps(first))
+        for part, f in files.items():
+            with self.subTest(part=part):
+                old = f.read_text()
+                f.write_text("two")
+                new = watch.fingerprint()
+                self.assertEqual(
+                    {k for k in new["parts"] if new["parts"][k] != first["parts"][k]},
+                    {part},
+                )
+                self.assertNotEqual(watch.setup_hash(new), watch.setup_hash(first))
+                f.write_text(old)
+
+    def assert_changes(self, f, part):
+        """Change the file `f`. The fingerprint must have a change in only this part."""
+        first = watch.fingerprint()
+        f.write_text(f.read_text() + "more")
+        new = watch.fingerprint()
+        (changed,) = watch.changed_parts(first, new)
+        self.assertTrue(changed.startswith(f"{part} (2 lines"), changed)
+        self.assertNotEqual(watch.setup_hash(new), watch.setup_hash(first))
+
+    def test_a_file_that_a_hook_or_an_import_names_counts(self):
+        hook = {"type": "command", "command": "bash ~/.claude/scripts/guard.sh"}
+        settings = {"hooks": {"PreToolUse": [{"hooks": [hook]}]}}
+        self.write(".claude/settings.json", json.dumps(settings))
+        self.write(".claude/CLAUDE.md", "@docs/extra.md\n")
+        self.write(".claude/scripts/guard.sh", "one")
+        for name in ("scripts/lib.sh", "docs/extra.md"):
+            self.assert_changes(self.write(f".claude/{name}", "one"), "named_files")
+        self.assertNotIn("sessions", json.dumps(watch.fingerprint()))
+
+    def test_a_log_that_a_hook_writes_is_not_a_change(self):
+        command = (
+            "bash ~/.claude/scripts/a.sh >> ~/.claude/audit.log 2>> ~/.claude/logs/e"
+        )
+        hook = {"type": "command", "command": command}
+        settings = {"hooks": {"Stop": [{"hooks": [hook]}]}}
+        self.write(".claude/settings.json", json.dumps(settings))
+        self.write(".claude/scripts/a.sh", "one")
+        logs = ("audit.log", "logs/e", "scripts/a.log", "hooks/h.log")
+        for name in logs:
+            self.write(f".claude/{name}", "one")
+        first = watch.fingerprint()
+        for name in logs:
+            self.write(f".claude/{name}", "two")
+        self.assertEqual(watch.fingerprint(), first)
+
+    def test_a_file_that_a_hook_writes_is_not_a_change(self):
+        command = (
+            "jq -r .tool_input.command ~/.claude/settings.json >> ~/.claude/commands.txt;"
+            " date | tee -a ~/.claude/dates.txt; date >> ~/.claude/hooks/dates.txt"
+        )
+        hook = {"type": "command", "command": command}
+        settings = {"hooks": {"Stop": [{"hooks": [hook]}]}}
+        self.write(".claude/settings.json", json.dumps(settings))
+        written = (
+            "commands.txt",
+            "dates.txt",
+            "hooks/dates.txt",
+            "hooks/pack/.state.json",
+        )
+        for name in written:
+            self.write(f".claude/{name}", "one")
+        first = watch.fingerprint()
+        for name in written:
+            self.write(f".claude/{name}", "two")
+        self.assertEqual(watch.fingerprint(), first)
+
+    def test_a_linked_folder_below_the_hooks_counts(self):
+        f = self.write("dotfiles/hooks/h.sh", "one")
+        self.write(".claude/hooks/x.sh", "one")
+        (self.live / "hooks" / "linked").symlink_to(f.parent)
+        self.assert_changes(f, "hooks")
+
+    def test_the_files_of_an_installed_plugin_count(self):
+        folder = self.live / "plugins" / "cache" / "market" / "p1" / "1.0"
+        f = self.write(folder.relative_to(self.home) / "hooks" / "p.sh", "one")
+        old = self.write(folder.parent.relative_to(self.home) / "0.9" / "p.sh", "one")
+        entry = {"scope": "user", "installPath": str(folder)}
+        self.write(
+            ".claude/plugins/installed_plugins.json",
+            json.dumps({"version": 2, "plugins": {"p1@market": [entry]}}),
+        )
+        self.assert_changes(f, "plugin_files")
+        first = watch.fingerprint()
+        old.write_text("two")
+        self.write(folder.relative_to(self.home) / ".in_use" / "123", "")
+        self.write(folder.relative_to(self.home) / ".orphaned_at", "1")
+        self.assertEqual(watch.fingerprint(), first)
+
+    def test_a_list_of_plugins_with_an_unknown_form_has_no_folders(self):
+        for text in ("{", "[]", '{"plugins": []}', '{"plugins": {"p": ["x", {}]}}'):
+            self.write(".claude/plugins/installed_plugins.json", text)
+            self.assertNotIn("plugin_files", watch.fingerprint()["lines"])
+
     def test_a_new_memory_block_in_claude_md_is_not_a_change(self):
         files = self.full_setup()
         first = watch.fingerprint()
@@ -586,6 +694,27 @@ class Watcher(unittest.TestCase):
         self.assertEqual(self.call(), (0, "watch: first call, saved the fingerprint\n"))
         self.assertEqual(watch.load_state(), {"gated": OLD, "gated_time": self.now})
         self.gate.assert_not_called()
+
+    def baseline(self, fingerprint):
+        paths.save_json(gate.baseline_file(), {"fingerprint": fingerprint})
+
+    def test_the_first_call_sees_no_change_after_the_baseline(self):
+        for fingerprint in (watch.setup_hash(OLD), ""):
+            self.baseline(fingerprint)
+            watch.state_file().unlink(missing_ok=True)
+            self.assertIn("first call, saved the fingerprint", self.call()[1])
+
+    def test_a_change_after_the_baseline_starts_the_gate(self):
+        self.baseline("an other setup")
+        code, out = self.call()
+        self.assertEqual(code, 0)
+        self.assertIn("different from the baseline. Wait for one more call.", out)
+        self.gate.assert_not_called()
+        self.call()
+        self.assertEqual(
+            self.gate.call_args.kwargs["changes"],
+            ["the setup is different from the baseline"],
+        )
 
     def test_the_same_setup_is_no_change(self):
         watch.save_state({"gated": OLD, "pending": {"hash": "h9", "since": 1}})

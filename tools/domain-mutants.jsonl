@@ -81,9 +81,9 @@
 {"id": "d-watch-content", "file": "setup_bench/watch.py", "find": "return f\"{key} {_file_sha(path)}\"", "replace": "return key", "why": "A change of a skill does not stop an experiment."}
 {"id": "d-gate-setup", "file": "setup_bench/gate.py", "find": "    setup = watch.setup_hash(fp)\n", "replace": "    setup = fp[\"hash\"]\n", "why": "The gate gives a value that changes with a time stamp."}
 {"id": "d-cli-setup", "file": "setup_bench/cli.py", "find": "watch.setup_hash(watch.fingerprint())", "replace": "watch.fingerprint()[\"hash\"]", "why": "A new time stamp stops an experiment."}
-{"id": "d-watch-skill-files", "file": "setup_bench/watch.py", "find": "    if skill_files := _skill_lines():\n        lines[\"skill_files\"] = skill_files\n", "replace": "", "why": "A change of a script of a skill does not stop an experiment."}
+{"id": "d-watch-skill-files", "file": "setup_bench/watch.py", "find": "    groups[\"skill_files\"] = _skill_folders()\n", "replace": "", "why": "A change of a script of a skill does not stop an experiment."}
 {"id": "d-watch-synced", "file": "setup_bench/watch.py", "find": "        *sorted((live / \"synced\").glob(\"*/\")),\n", "replace": "", "why": "The synced skills are not in the fingerprint."}
-{"id": "d-watch-not-skill", "file": "setup_bench/watch.py", "find": "            if entry.name in NOT_SKILL or entry.name.endswith(\".pyc\"):\n                continue\n", "replace": "", "why": "A cache stops an experiment."}
+{"id": "d-watch-not-skill", "file": "setup_bench/watch.py", "find": "            if entry.name in NOT_SKILL or entry.name.endswith((\".pyc\", \".log\")):\n                continue\n", "replace": "", "why": "A cache stops an experiment."}
 {"id": "d-watch-store-stale", "file": "setup_bench/watch.py", "find": "if known and known[0] == state:", "replace": "if known:", "why": "The store hides a change of a file."}
 {"id": "d-watch-ctime", "file": "setup_bench/watch.py", "find": "-{st.st_ctime_ns}", "replace": "", "why": "A change that keeps the size and the time is not seen."}
 {"id": "d-runner-fault", "file": "setup_bench/runner.py", "find": " or metrics[\"fault\"]", "replace": "", "why": "A malformed stream has no reason."}
