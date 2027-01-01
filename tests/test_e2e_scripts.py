@@ -7,6 +7,7 @@ the user, and no test starts the real Codex.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -95,6 +96,9 @@ class InstallGate(unittest.TestCase):
             self.tools / "systemctl",
             STAND_IN.format(name="systemctl", fails="SYSTEMCTL_FAILS", code=1),
         )
+        # The timer finds these two programs in the folder for the programs of the user.
+        for name in ("claude", "bwrap"):
+            program(self.home / ".local/bin" / name, "#!/bin/sh\n")
         self.repo = self.copy_repo(self.dir / "main" / "setup-bench")
         units = self.home / ".config/systemd/user"
         self.places = {
@@ -153,6 +157,19 @@ class InstallGate(unittest.TestCase):
             TIMER: f"{repo}/systemd/{TIMER}",
         }
 
+    def test_no_install_if_the_timer_cannot_find_claude(self):
+        self.baseline()
+        (self.home / ".local/bin/claude").rename(self.tools / "claude")
+        # The computer of the test can have `claude` in /usr/bin.
+        unit = self.repo / "systemd" / SERVICE
+        text = re.sub(r"(?<=PATH=%h/\.local/bin):.*", "", unit.read_text())
+        unit.write_text(text)
+        done = self.script()
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
+        self.assertIn("The timer cannot find 'claude'", done.stderr)
+        self.assertIn(f"{self.home}/.local/bin", done.stderr)
+        self.assertEqual((self.links(), self.called()), ({}, []))
+
     def test_install_makes_the_links_and_starts_the_timer(self):
         self.baseline()
         done = self.script()
@@ -190,7 +207,7 @@ class InstallGate(unittest.TestCase):
             f"No baseline. Do '{self.repo}/bin/setup-bench baseline' first.\n",
         )
         self.assertEqual((done.stdout, self.links(), self.called()), ("", {}, []))
-        self.assertFalse((self.home / ".local/bin").exists())
+        self.assertFalse((self.home / ".config").exists())
 
     def test_no_install_from_a_temporary_worktree(self):
         self.baseline()
@@ -207,6 +224,14 @@ class InstallGate(unittest.TestCase):
                 self.assertEqual(
                     (done.stdout, self.links(), self.called()), ("", {}, [])
                 )
+
+    def test_an_unknown_option_installs_nothing(self):
+        self.baseline()
+        for option in ("--help", "--uninstall"):
+            done = self.script(option)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("bin/install-gate --undo", done.stderr)
+        self.assertEqual((self.links(), self.called()), ({}, []))
 
     def test_a_second_install_gives_the_same_links(self):
         self.baseline()
@@ -227,6 +252,16 @@ class InstallGate(unittest.TestCase):
         self.assertEqual(self.links(), self.targets())
         # The old link pointed to a folder. That folder gets no new link.
         self.assertEqual(list(old.iterdir()), [])
+
+    def test_an_install_keeps_a_file_that_is_not_a_link(self):
+        self.baseline()
+        own = self.places["setup-bench"]
+        own.write_text("my script\n")
+        done = self.script()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn(f"{own} is not a link", done.stderr)
+        self.assertEqual(own.read_text(), "my script\n")
+        self.assertEqual((self.links(), self.called()), ({}, []))
 
     def test_a_failed_first_call_of_the_watcher_removes_the_install(self):
         self.baseline()

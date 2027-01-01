@@ -220,11 +220,20 @@ def apply(data: bytes, mutant: dict) -> bytes | None:
     return data[:a] + mutant["new"].encode() + data[b:]
 
 
+def inside(root: Path, file: Path) -> bool:
+    return root.resolve() in file.resolve().parents
+
+
 def cmd_gen(a: argparse.Namespace) -> int:
     root = Path(a.root).resolve()
     for spec in a.files:
-        rel, _, names = spec.partition(":")
+        name, _, names = spec.partition(":")
         funcs = [n for n in names.split(",") if n] or None
+        if not inside(root, root / name):
+            print(f"{name} is not in {root}", file=sys.stderr)
+            return 2
+        # `run` puts this path into its copy. With a full path, it would change this file.
+        rel = (root / name).resolve().relative_to(root).as_posix()
         for m in mutants_of((root / rel).read_bytes(), rel, funcs):
             print(json.dumps(m))
     return 0
@@ -324,6 +333,9 @@ def test_one(
 ) -> dict:
     """Put one mutant into a copy of the repository, start the tests, and give the result."""
     target = copy / m["file"]
+    if not inside(copy, target) or not target.is_file():
+        reason = "the file is not in the repository"
+        return {**m, "status": "invalid", "by": "", "reason": reason}
     original = (root / m["file"]).read_bytes()
     changed = apply(original, m)
     if changed is None:
